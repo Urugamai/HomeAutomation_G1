@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Copy the old UI-owned 24 hour chart files into the NAS history series.
 
 Converts ``home_power_history.json`` to the ``power`` series and
