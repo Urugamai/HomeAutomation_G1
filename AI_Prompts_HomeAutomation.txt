@@ -1,4 +1,6 @@
 
+Add an analytics page where we will use the accumulated data to determine trends, make improvements to the various power usage and control settings and the help evaluate the differences in the various power plans we could select from.  It should currently allow me to set the start and end times for various electricity rates and compute monthly, quarterly and yearly bill totals based on the accumulated data.
+
 google:
     Mount google drive to each raspi and then store data and configuration on the gdrive.
 	wireless solar powered hvac vent control

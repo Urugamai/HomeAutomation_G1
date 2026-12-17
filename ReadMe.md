@@ -7,7 +7,7 @@ On a new Raspberry Pi, assuming the repository is installed at
 <br>
 sudo apt update
 <br>
-sudo apt install -y python3-pyqt6 python3-paho-mqtt python-rpi.gpio python3-lgpio
+sudo apt install -y python3-pyqt6 python3-paho-mqtt python3-lgpio python3-yaml
 <br>
 cd /home/markw
 <br>
@@ -113,11 +113,22 @@ The display stays on during the scheduled period. Outside that period it
 sleeps, and a touch or key press wakes it for the configured number of
 minutes.
 <br>
-The Status Core power chart samples house consumption every 15 seconds and
-stores the current day's readings in
-`/mnt/WatsonHome/home_power_history.json` when the NAS mount is available.
-Its house-consumption line shows grid-supplied usage in red, battery discharge
-when no grid power is used in blue, and solar-supplied usage in green.
+The power, climate (sensor, setpoint and relay) and EV charger history behind
+the charts is recorded by the daemons that collect each value (Sigen, environment,
+Ecowitt, HVAC and charger) as append-only daily files under
+`/mnt/WatsonHome/history/<series>/YYYY-MM-DD.jsonl` when the NAS mount is
+available. Nothing is pruned, so longer chart ranges and analytics can use it;
+the displays only read it (`libraries/history_log.py`, `libraries/chart_history.py`).
+Series are `power` (every minute), `environment` (per sensor, every minute,
+including outdoor weather and soil moisture), `hvac` (every minute and on any
+setpoint or relay change) and `charger` (every minute and on any amp change).
+To keep the last 24 hours collected before the daemons were upgraded, run
+`python scripts/migrate_history_to_nas.py` once beforehand (`--dry-run` to preview;
+safe to repeat). It converts `home_power_history.json` and `home_climate_history.json`
+into these series and leaves the old files in place.
+The Status Core power chart's house-consumption line shows grid-supplied usage in
+red, battery discharge when no grid power is used in blue, and solar-supplied
+usage in green.
 
 Environment light readings are displayed and published as irradiance in W/m².
 Blind automation opens blinds at 10 W/m², with per-blind dusk thresholds in

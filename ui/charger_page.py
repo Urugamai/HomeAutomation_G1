@@ -7,15 +7,20 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from libraries.chart_history import charger_samples
+
 
 class ChargerDecisionChart(QWidget):
     """Plots the live inputs used by the charger controller over four hours."""
 
     HISTORY_SECONDS = 4 * 60 * 60
 
-    def __init__(self):
+    def __init__(self, history_root=None):
         super().__init__()
-        self.samples = []
+        end = datetime.datetime.now()
+        self.samples = charger_samples(
+            end - datetime.timedelta(seconds=self.HISTORY_SECONDS), end, history_root
+        )
         self.limits = {}
         self.setMinimumHeight(180)
 

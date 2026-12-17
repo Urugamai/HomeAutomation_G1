@@ -32,6 +32,7 @@ except ImportError:
     print("[CRITICAL] 'paho-mqtt' library missing from active environment.")
     sys.exit(1)
 
+from libraries.history_log import HistoryLog
 from libraries.paho_compat import create_client
 
 
@@ -52,6 +53,7 @@ class SigenPowerAutomationDaemon:
 
         self.sigstore = None
         self.mqtt_client = None
+        self.history = HistoryLog("power")
 
         if not SIGEN_LIB_AVAILABLE:
             print(
@@ -70,6 +72,24 @@ class SigenPowerAutomationDaemon:
             except Exception:
                 pass
         return fallback
+
+    def _record_history(self, payload):
+        # House consumption is derived from the flows exactly as the power chart shows it.
+        self.history.record(
+            {
+                "power_kw": payload["solar_power"]
+                - payload["battery_flow"]
+                - payload["grid_flow"],
+                "solar_kw": payload["solar_power"],
+                "grid_kw": payload["grid_flow"],
+                "battery_kw": payload["battery_flow"],
+                "battery_soc": payload["battery_soc"],
+                "solar_kwh_today": payload["solar_kwh_today"],
+                "load_kw": payload["load_power"],
+                "ev_kw": payload["ev_power"],
+                "aircon_kw": payload["aircon_power"],
+            }
+        )
 
     def init_mqtt(self):
         self.mqtt_client = create_client()
@@ -127,6 +147,7 @@ class SigenPowerAutomationDaemon:
                 # Broadcast the high-resolution payload
                 json_data = json.dumps(complete_sigen_payload)
                 self.mqtt_client.publish("home/power/sigen", json_data, retain=True)
+                self._record_history(complete_sigen_payload)
                 print(f"[SIGEN SYNC] Sent high-resolution data payload: {json_data}")
 
             except Exception as e:

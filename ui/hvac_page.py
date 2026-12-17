@@ -1,10 +1,7 @@
 import datetime
-import json
 import logging
 import math
-import os
 import time
-from pathlib import Path
 from PyQt6.QtWidgets import (
     QCalendarWidget, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLabel,
     QPushButton, QSpinBox, QTimeEdit, QVBoxLayout, QWidget,
@@ -12,107 +9,25 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import pyqtSignal, QDate, QTime, Qt, QTimer, QPointF, QRectF
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 
+from libraries.chart_history import climate_samples
 from libraries.hvac_settings import HvacSettingsStore
 
 LOGGER = logging.getLogger(__name__)
 
 
 class ClimateHistoryStore:
-    """Persists a rolling climate and HVAC relay history for validation."""
+    """Read-only view of the climate history the sensor and HVAC daemons keep on the NAS."""
 
-    STORAGE_PATH = Path("/mnt/WatsonHome/home_climate_history.json")
     RETENTION_PERIOD = datetime.timedelta(hours=24)
 
-    def __init__(self, storage_path=None):
-        self.storage_path = Path(storage_path or self.STORAGE_PATH)
+    def __init__(self, history_root=None):
+        self.history_root = history_root
         self.samples = []
-        self._storage_warning_logged = False
-        self._load_recent()
+        self.reload()
 
-    def _load_recent(self):
-        if not self.storage_path.is_file():
-            return
-        try:
-            with self.storage_path.open("r", encoding="utf-8") as history_file:
-                payload = json.load(history_file)
-            self.samples = [
-                {
-                    **item,
-                    "timestamp": datetime.datetime.fromisoformat(item["timestamp"]),
-                }
-                for item in payload.get("samples", [])
-            ]
-            self._prune(datetime.datetime.now())
-        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
-            LOGGER.warning("Unable to load climate history from %s: %s", self.storage_path, exc)
-            self.samples = []
-
-    def _prune(self, reference_time):
-        cutoff = reference_time - self.RETENTION_PERIOD
-        self.samples = [
-            sample
-            for sample in self.samples
-            if cutoff <= sample["timestamp"] <= reference_time
-        ]
-
-    def add_sample(
-        self,
-        timestamp,
-        indoor_temperatures,
-        outdoor_temperature,
-        heating_setpoint,
-        cooling_setpoint,
-        heater_on,
-        cooler_on,
-        fan_on,
-    ):
-        self._prune(timestamp)
-        self.samples.append(
-            {
-                "timestamp": timestamp,
-                "indoor_temperatures": dict(indoor_temperatures),
-                "outdoor_temperature": outdoor_temperature,
-                "heating_setpoint": float(heating_setpoint),
-                "cooling_setpoint": float(cooling_setpoint),
-                "heater_on": bool(heater_on),
-                "cooler_on": bool(cooler_on),
-                "fan_on": bool(fan_on),
-            }
-        )
-        self._write()
-
-    def _write(self):
-        if not self.storage_path.parent.is_dir():
-            if not self._storage_warning_logged:
-                LOGGER.warning(
-                    "Climate history storage is unavailable: %s",
-                    self.storage_path.parent,
-                )
-                self._storage_warning_logged = True
-            return
-
-        payload = {
-            "samples": [
-                {
-                    **sample,
-                    "timestamp": sample["timestamp"].isoformat(timespec="seconds"),
-                }
-                for sample in self.samples
-            ]
-        }
-        temporary_path = self.storage_path.with_suffix(".tmp")
-        try:
-            with temporary_path.open("w", encoding="utf-8") as history_file:
-                json.dump(payload, history_file, separators=(",", ":"))
-                history_file.flush()
-                os.fsync(history_file.fileno())
-            os.replace(temporary_path, self.storage_path)
-        except OSError as exc:
-            LOGGER.warning("Unable to save climate history to %s: %s", self.storage_path, exc)
-            try:
-                temporary_path.unlink()
-            except OSError:
-                pass
+    def reload(self):
+        end = datetime.datetime.now()
+        self.samples = climate_samples(end - self.RETENTION_PERIOD, end, self.history_root)
 
 
 class ClimateValidationChart(QWidget):
@@ -434,10 +349,9 @@ class HvacConfigurationPage(QWidget):
             self.climate_chart = ClimateValidationChart()
             self.climate_chart.set_samples(self.climate_history.samples)
             self.main_layout.addWidget(self.climate_chart, 1)
-        self._latest_climate_telemetry = None
         self.climate_sample_timer = QTimer(self)
-        self.climate_sample_timer.timeout.connect(self._record_climate_sample)
-        self.climate_sample_timer.start(15_000)
+        self.climate_sample_timer.timeout.connect(self._refresh_climate_history)
+        self.climate_sample_timer.start(30_000)
 
     def _build_temp_picker(self, title_text: str, target_var: str) -> QWidget:
         """Helper matrix producing large touch-friendly increment panels."""
@@ -1062,7 +976,6 @@ class HvacConfigurationPage(QWidget):
         return f"\n{seconds}s"
 
     def update_climate_telemetry(self, data: dict):
-        self._latest_climate_telemetry = data
         temperature = data.get("hvac_temperature")
         if temperature is None:
             temperature = self._average_indoor_temperature(
@@ -1101,38 +1014,8 @@ class HvacConfigurationPage(QWidget):
                     return None
         return None
 
-    def _record_climate_sample(self):
-        if self._latest_climate_telemetry is None:
-            return
-
-        sources = self._latest_climate_telemetry.get("environment_sources", {})
-        indoor_temperatures = {}
-        for source_name, source in sources.items():
-            if source_name == "Ecowitt" or not isinstance(source, dict):
-                continue
-            temperature = self._temperature(source)
-            if temperature is not None:
-                indoor_temperatures[source_name] = temperature
-
-        outdoor_source = sources.get("Ecowitt", {})
-        outdoor_temperature = (
-            self._temperature(outdoor_source)
-            if isinstance(outdoor_source, dict)
-            else None
-        )
-        if not indoor_temperatures and outdoor_temperature is None:
-            return
-
-        self.climate_history.add_sample(
-            datetime.datetime.now(),
-            indoor_temperatures,
-            outdoor_temperature,
-            self.t_min,
-            self.t_max,
-            self._latest_climate_telemetry.get("heater_relay_on", False),
-            self._latest_climate_telemetry.get("cooler_relay_on", False),
-            self._latest_climate_telemetry.get("fan_relay_on", False),
-        )
+    def _refresh_climate_history(self):
+        self.climate_history.reload()
         if self.climate_chart is not None:
             self.climate_chart.set_samples(self.climate_history.samples)
         self.climate_history_updated.emit(self.climate_history.samples)

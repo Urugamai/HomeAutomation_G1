@@ -23,6 +23,7 @@ try:
 except ImportError:
     bme680 = None
 
+from libraries.history_log import HistoryLog
 from libraries.paho_compat import create_client
 
 
@@ -42,6 +43,7 @@ class LivingAreaHardwareController:
         print("[INIT] Initializing Living Area Master Automation Subsystem...")
         self.broker_ip = self._get_config_str("MQTT", "broker", "localhost")
         self.hostname = socket.gethostname()
+        self.history = HistoryLog("environment")
 
         self.bus = None
         self.discovered_bme_addr = None
@@ -603,6 +605,17 @@ class LivingAreaHardwareController:
             "timestamp": time.time()
         }
         payload_json = json.dumps(payload)
+        self.history.record(
+            {
+                "source": self.hostname,
+                "temperature": temp,
+                "humidity": humidity,
+                "pressure": pressure,
+                "light_w_m2": payload["light_w_m2"],
+                "gas_resistance_ohms": payload["gas_resistance_ohms"],
+            },
+            key=self.hostname,
+        )
         if temp is not None or not getattr(self, "_shared_null_published", False):
             self.mqtt_client.publish(
                 "home/environment/living",

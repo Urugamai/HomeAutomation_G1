@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 from controllers import environment_daemon
+from libraries.history_log import HistoryLog
 
 
 class FakeSMBus:
@@ -123,9 +124,28 @@ def test_missing_hardware_is_reprobed_after_the_retry_interval(monkeypatch):
     assert controller._next_hardware_retry_at == 160.0
 
 
-def test_telemetry_serializes_missing_sensor_readings_as_null():
+def test_telemetry_is_recorded_to_long_term_history(tmp_path):
+    controller = object.__new__(environment_daemon.LivingAreaHardwareController)
+    controller.hostname = "living-pi"
+    controller.history = HistoryLog("environment", tmp_path)
+    controller.mqtt_client = RecordingMqttClient()
+
+    controller._publish_telemetry(21.5, 50.0, None, 1010.0)
+
+    [record] = [
+        json.loads(line)
+        for path in (tmp_path / "environment").glob("*.jsonl")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert record["source"] == "living-pi"
+    assert record["temperature"] == 21.5
+    assert "light_w_m2" not in record
+
+
+def test_telemetry_serializes_missing_sensor_readings_as_null(tmp_path):
     controller = object.__new__(environment_daemon.LivingAreaHardwareController)
     controller.hostname = "sensorless-host"
+    controller.history = HistoryLog("environment", tmp_path)
     controller.mqtt_client = RecordingMqttClient()
 
     controller._publish_telemetry(None, None, None, None)

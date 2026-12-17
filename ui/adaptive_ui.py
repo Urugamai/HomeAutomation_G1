@@ -1,9 +1,6 @@
 import datetime
-import json
 import logging
 import math
-import os
-from pathlib import Path
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QTableWidget,
@@ -22,55 +19,25 @@ from .battery_indicator import (
     battery_flow_color,
     battery_soc_fill_color,
 )
+from libraries.chart_history import power_samples
 from libraries.environment_metrics import indoor_temperature_average
 
 LOGGER = logging.getLogger(__name__)
 
 
 class PowerHistoryStore:
-    """Persists the most recent 24 hours of house power samples on the NAS."""
+    """Read-only view of the house power history the Sigen daemon keeps on the NAS."""
 
-    STORAGE_PATH = Path("/mnt/WatsonHome/home_power_history.json")
     RETENTION_PERIOD = datetime.timedelta(hours=24)
 
-    def __init__(self, storage_path=None):
-        self.storage_path = Path(storage_path or self.STORAGE_PATH)
+    def __init__(self, history_root=None):
+        self.history_root = history_root
         self.samples = []
-        self._storage_warning_logged = False
-        self._load_recent()
+        self.reload()
 
-    def _load_recent(self):
-        if not self.storage_path.is_file():
-            return
-        try:
-            with self.storage_path.open("r", encoding="utf-8") as history_file:
-                payload = json.load(history_file)
-            self.samples = [
-                (
-                    datetime.datetime.fromisoformat(item["timestamp"]),
-                    float(item["power_kw"]),
-                    float(item["solar_kw"]) if item.get("solar_kw") is not None else None,
-                    float(item["grid_kw"]) if item.get("grid_kw") is not None else None,
-                    float(item["battery_kw"])
-                    if item.get("battery_kw") is not None
-                    else None,
-                )
-                for item in payload.get("samples", [])
-            ]
-            self._prune(datetime.datetime.now())
-        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
-            LOGGER.warning("Unable to load power history from %s: %s", self.storage_path, exc)
-            self.samples = []
-
-    def _prune(self, reference_time):
-        cutoff = reference_time - self.RETENTION_PERIOD
-        self.samples = [
-            (timestamp, power_kw, solar_kw, grid_kw, battery_kw)
-            for timestamp, power_kw, solar_kw, grid_kw, battery_kw in (
-                self._normalize_sample(sample) for sample in self.samples
-            )
-            if cutoff <= timestamp <= reference_time
-        ]
+    def reload(self):
+        end = datetime.datetime.now()
+        self.samples = power_samples(end - self.RETENTION_PERIOD, end, self.history_root)
 
     @staticmethod
     def _normalize_sample(sample):
@@ -78,57 +45,6 @@ class PowerHistoryStore:
         grid_kw = sources[0] if sources else None
         battery_kw = sources[1] if len(sources) > 1 else None
         return timestamp, power_kw, solar_kw, grid_kw, battery_kw
-
-    def add_sample(
-        self, timestamp, power_kw, solar_kw=None, grid_kw=None, battery_kw=None
-    ):
-        self._prune(timestamp)
-        self.samples.append(
-            (
-                timestamp,
-                float(power_kw),
-                float(solar_kw) if solar_kw is not None else None,
-                float(grid_kw) if grid_kw is not None else None,
-                float(battery_kw) if battery_kw is not None else None,
-            )
-        )
-        self._write()
-
-    def _write(self):
-        if not self.storage_path.parent.is_dir():
-            if not self._storage_warning_logged:
-                LOGGER.warning(
-                    "Power history storage is unavailable: %s",
-                    self.storage_path.parent,
-                )
-                self._storage_warning_logged = True
-            return
-
-        payload = {
-            "samples": [
-                {
-                    "timestamp": timestamp.isoformat(timespec="seconds"),
-                    "power_kw": power_kw,
-                    **({"solar_kw": solar_kw} if solar_kw is not None else {}),
-                    **({"grid_kw": grid_kw} if grid_kw is not None else {}),
-                    **({"battery_kw": battery_kw} if battery_kw is not None else {}),
-                }
-                for timestamp, power_kw, solar_kw, grid_kw, battery_kw in self.samples
-            ],
-        }
-        temporary_path = self.storage_path.with_suffix(".tmp")
-        try:
-            with temporary_path.open("w", encoding="utf-8") as history_file:
-                json.dump(payload, history_file, separators=(",", ":"))
-                history_file.flush()
-                os.fsync(history_file.fileno())
-            os.replace(temporary_path, self.storage_path)
-        except OSError as exc:
-            LOGGER.warning("Unable to save power history to %s: %s", self.storage_path, exc)
-            try:
-                temporary_path.unlink()
-            except OSError:
-                pass
 
 
 class PowerConsumptionChart(QWidget):
@@ -710,8 +626,8 @@ class AdaptiveDashboard(QWidget):
         self._latest_grid_sample = None
         self._latest_battery_sample = None
         self.power_sample_timer = QTimer(self)
-        self.power_sample_timer.timeout.connect(self._record_power_sample)
-        self.power_sample_timer.start(15_000)
+        self.power_sample_timer.timeout.connect(self._refresh_power_history)
+        self.power_sample_timer.start(30_000)
         self.power_chart.set_samples(self.power_history.samples)
 
         self.timer = QTimer(self)
@@ -825,16 +741,8 @@ class AdaptiveDashboard(QWidget):
         if self.forecast_container.isVisible() and "forecast_set" in data:
             self._update_forecast_labels(data["forecast_set"])
 
-    def _record_power_sample(self):
-        if self._latest_power_sample is None:
-            return
-        self.power_history.add_sample(
-            datetime.datetime.now(),
-            self._latest_power_sample,
-            self._latest_solar_sample,
-            self._latest_grid_sample,
-            self._latest_battery_sample,
-        )
+    def _refresh_power_history(self):
+        self.power_history.reload()
         self.power_chart.set_samples(self.power_history.samples)
 
     def _update_forecast_labels(self, forecast_list):

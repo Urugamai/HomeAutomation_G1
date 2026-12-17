@@ -21,6 +21,7 @@ except ImportError:
     print("[CRITICAL] 'paho-mqtt' library missing from active environment.")
     sys.exit(1)
 
+from libraries.history_log import HistoryLog
 from libraries.paho_compat import create_client
 
 try:
@@ -76,6 +77,8 @@ class OcularChargerDaemon:
         self.solar_charging_active = False
         self.override_enabled = False
         self.vehicle_soc = None
+        self.history = HistoryLog("charger")
+        self._last_history_amps = None
 
         if MODBUS_AVAILABLE:
             self.modbus_client = ModbusTcpClient(self.charger_ip, port=self.charger_port)
@@ -395,6 +398,23 @@ class OcularChargerDaemon:
             "cheap_power_active": self._in_cheap_power_period(now),
         }
         try:
+            self.history.record(
+                {
+                    "state": payload["state"],
+                    "target_amps": target_amps,
+                    "current_amps": self.current_charge_rate_amps,
+                    "grid_flow_watts": self.grid_flow_watts,
+                    "solar_power_watts": self.solar_power_watts,
+                    "battery_soc": self.battery_soc,
+                    "vehicle_soc": self.vehicle_soc,
+                    "is_override": self.override_enabled,
+                    "solar_charging_active": self.solar_charging_active,
+                    "cheap_power_active": payload["cheap_power_active"],
+                },
+                force=target_amps != self._last_history_amps,
+                timestamp=payload["timestamp"],
+            )
+            self._last_history_amps = target_amps
             self.mqtt_client.publish(
                 "home/charger/status",
                 json.dumps(payload),

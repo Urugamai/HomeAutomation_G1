@@ -47,6 +47,7 @@ from libraries.environment_metrics import (
 )
 from libraries.hvac_settings import HvacSettingsStore
 from libraries.duct_valves import DuctValveController
+from libraries.history_log import HistoryLog
 from libraries.solar import load_location
 
 
@@ -108,6 +109,8 @@ class HvacHardwareDaemon:
         self.heater_relay_on = False
         self.cooler_relay_on = False
         self.fan_relay_on = False
+        self.history = HistoryLog("hvac")
+        self._last_history_state = None
         self.gpio_ready = False
         self.client = None
         self._gpio_backend = None
@@ -986,6 +989,34 @@ class HvacHardwareDaemon:
         }
         # Publish to separate sensor node trace targets to ensure clean modular consumption loops
         self.client.publish("home/environment/inside", json.dumps(telemetry_packet))
+        self._record_history(current_temp)
+
+    def _record_history(self, current_temp):
+        state = (
+            self.heater_relay_on,
+            self.cooler_relay_on,
+            self.fan_relay_on,
+            self.t_min,
+            self.t_max,
+        )
+        self.history.record(
+            {
+                "heating_setpoint": self.t_min,
+                "cooling_setpoint": self.t_max,
+                "heater_on": self.heater_relay_on,
+                "cooler_on": self.cooler_relay_on,
+                "fan_on": self.fan_relay_on,
+                "hvac_state": self.current_state,
+                "control_mode": (
+                    "MANUAL"
+                    if self.manual_target is not None or self.manual_fan_requested
+                    else "AUTO"
+                ),
+                "indoor_temperature": current_temp,
+            },
+            force=state != self._last_history_state,
+        )
+        self._last_history_state = state
 
     def _pending_display_state(self):
         if self.sequence_state == "PREHEAT":

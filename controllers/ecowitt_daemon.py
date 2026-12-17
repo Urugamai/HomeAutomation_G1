@@ -18,6 +18,8 @@ except ImportError:
     print("[CRITICAL] 'paho-mqtt' library missing from active environment.")
     sys.exit(1)
 
+from libraries.environment_metrics import OUTDOOR_ECOWITT_SOURCE
+from libraries.history_log import HistoryLog
 from libraries.paho_compat import create_client
 from libraries.rain_history import RainHistoryStore
 from libraries.soil_names import load_soil_names
@@ -51,6 +53,7 @@ class EcowittLanIngestionDaemon:
 
         self.mqtt_client = None
         self.rain_history = RainHistoryStore()
+        self.history = HistoryLog("environment")
         self._local_soil = {}
         self._local_soil_failures = 0
         print(
@@ -469,6 +472,20 @@ class EcowittLanIngestionDaemon:
         }
         self._publish_payloads(indoor_payload, outdoor_payload)
 
+    def _record_history(self, source, payload):
+        """Keeps every numeric reading (weather, soil moisture, ...) for long-term charts."""
+        if not payload:
+            return
+        fields = {
+            key: value
+            for key, value in payload.items()
+            if key != "timestamp"
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        }
+        if fields:
+            self.history.record({"source": source, **fields}, key=source)
+
     def _publish_payloads(self, indoor_dict, outdoor_dict):
         # Soil readings read directly from the gateway take precedence over cloud values.
         if self._local_soil:
@@ -483,6 +500,8 @@ class EcowittLanIngestionDaemon:
         if isinstance(rain_today, (int, float)) and not isinstance(rain_today, bool):
             self.rain_history.record(datetime.datetime.now(), rain_today)
         # 1. Standard outdoor metrics
+        self._record_history(OUTDOOR_ECOWITT_SOURCE, outdoor_dict)
+        self._record_history(indoor_dict.get("device_name", "ecowitt-indoor"), indoor_dict)
         self.mqtt_client.publish("home/environment/ecowitt", json.dumps(outdoor_dict), retain=True)
 
         if indoor_dict:
