@@ -22,6 +22,37 @@ sudo cp controllers/homeautomation-update.service /etc/systemd/system/
 sudo systemctl daemon-reload
 <br>
 sudo systemctl enable --now homeautomation-clock.service
+<br>
+sudo mkdir /mnt/Backup
+<br>
+sudo mkdir /mnt/WatsonHome
+</code>
+<br>
+<br>
+Add these two lines to /etc/fstab
+<br>
+<code>
+//192.168.2.236/Backup /mnt/Backup cifs iocharset=utf8,nofail,x-systemd.automount 0 0
+<br>
+//192.168.2.236/WatsonHome /mnt/WatsonHome cifs iocharset=utf8,nofail,x-systemd.automount,uid=1000,gid=1000,dir_mode=0755,file_mode=0644 0 0
+</code>
+<br>
+<br>
+Run these commands next
+<br>
+<code>
+sudo mount /mnt/Backup
+<br>
+sudo mount /mnt/WatsonHome
+<br>
+sudo systemctl daemon-reload
+</code>
+<br>
+<br>
+Run this command once if you have history to preserve to NAS (only one day available so dont bother if you updated more than 24 hours ago)
+<br>
+<code>
+python3 ./scripts/migrate_history_to_nas.py
 </code>
 <br>
 <br>
@@ -115,7 +146,7 @@ minutes.
 <br>
 The power, climate (sensor, setpoint and relay) and EV charger history behind
 the charts is recorded by the daemons that collect each value (Sigen, environment,
-Ecowitt, HVAC and charger) as append-only daily files under
+Ecowitt, Matter thermostat, HVAC and charger) as append-only daily files under
 `/mnt/WatsonHome/history/<series>/YYYY-MM-DD.jsonl` when the NAS mount is
 available. Nothing is pruned, so longer chart ranges and analytics can use it;
 the displays only read it (`libraries/history_log.py`, `libraries/chart_history.py`).

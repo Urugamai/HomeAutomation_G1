@@ -16,6 +16,7 @@ project_root = Path(__file__).resolve().parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
+from libraries.history_log import HistoryLog
 from libraries.paho_compat import create_client
 
 COMMAND_TOPIC = "home/hvac/matter/command"
@@ -40,6 +41,7 @@ class MatterThermostatDaemon:
 
     def __init__(self):
         self.config = self._load_config()
+        self.history = HistoryLog("environment")
         self.client = create_client()
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
@@ -121,6 +123,15 @@ class MatterThermostatDaemon:
         if humidity is not None:
             payload["humidity"] = round(humidity, 1)
         self.client.publish(TEMPERATURE_TOPIC, json.dumps(payload), retain=True)
+        self.history.record(
+            {
+                "source": name,
+                "temperature": payload["temperature"],
+                "humidity": payload.get("humidity"),
+            },
+            key=name,
+            timestamp=payload["timestamp"],
+        )
 
     def _broker(self):
         config = configparser.ConfigParser()
