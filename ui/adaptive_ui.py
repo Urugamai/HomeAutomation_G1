@@ -706,8 +706,9 @@ class AdaptiveDashboard(QWidget):
             self._latest_battery_sample = None
 
         if self.temp_lbl.isVisible():
-            l_temp = data.get("living_temp", 0.0)
-            living_light_w_m2 = data.get("living_light_w_m2", 0.0)
+            l_temp = data.get("hvac_temperature")
+            if l_temp is None:
+                l_temp = data.get("living_temp", 0.0)
             o_temp = data.get("outside_temp", 0.0)
             o_solar = data.get("solar_radiation", 0.0)
             o_humidity = data.get("outside_humidity", 0.0)
@@ -717,7 +718,7 @@ class AdaptiveDashboard(QWidget):
             rain_today = data.get("rain_today", 0.0)
             rain_rate = data.get("rain_rate", 0.0)
             self.temp_lbl.setText(
-                f"Living: {l_temp:.1f}°C ({living_light_w_m2:.1f} W/m²)  |  "
+                f"House average: {l_temp:.1f}°C  |  "
                 f"Outside: {o_temp:.1f}°C, {o_humidity:.0f}% RH "
                 f"({o_solar:.1f} W/m²)<br>"
                 f"Wind: {wind_speed:.1f} km/h (gust {wind_gust:.1f}) "

@@ -575,7 +575,9 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
         self.label_value_grid.hide()
 
     def _update_environment(self, data):
-        room_temp = data.get("room_temp", data.get("living_temp", 0.0))
+        room_temp = data.get("hvac_temperature")
+        if room_temp is None:
+            room_temp = data.get("room_temp", data.get("living_temp", 0.0))
         room_humidity = data.get("room_humidity", 0.0)
         room_pressure = data.get("room_pressure", 0.0)
         outside_temp = data.get("outside_temp", 0.0)
