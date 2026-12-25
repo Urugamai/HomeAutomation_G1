@@ -1,5 +1,5 @@
 # Rules are evaluated top to bottom; the first match is displayed.
-default: Have wonderful day
+default: Have a wonderful day
 rules:
   - message: Open a window
     conditions:
