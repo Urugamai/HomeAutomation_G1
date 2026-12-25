@@ -2,6 +2,7 @@ import argparse
 import configparser
 import datetime
 import logging
+import math
 import os
 import shutil
 import socket
@@ -27,6 +28,7 @@ CLOCK_DIR = Path(__file__).resolve().parent
 if str(CLOCK_DIR) not in sys.path:
     sys.path.insert(0, str(CLOCK_DIR))
 
+from libraries.environment_metrics import temperature_value
 from libraries.mqtt_engine import MqttTelemetryListener
 from ui.battery_indicator import (
     CHARGING_COLOR,
@@ -260,6 +262,7 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
             location=self.location,
         )
         self.mqtt_listener.telemetry_received.connect(self._handle_telemetry)
+        self._update_environment(self.telemetry)
         self.mqtt_listener.start()
 
         self._clock_timer = QTimer(self)
@@ -575,11 +578,26 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
         self.label_value_grid.hide()
 
     def _update_environment(self, data):
-        room_temp = data.get("room_temp", data.get("living_temp", 0.0))
+        room_temp = None
+        for source in data.get("environment_sources", {}).values():
+            if self.mqtt_listener._is_local_environment_source(
+                source.get("topic", ""), source
+            ):
+                value = temperature_value(source)
+                if value is not None and math.isfinite(value):
+                    room_temp = value
+                    break
+        if room_temp is None:
+            self.label_room.setText("H.Avg:")
+            room_temp = data.get("hvac_temperature")
+        else:
+            self.label_room.setText("Room:")
         room_humidity = data.get("room_humidity", 0.0)
         room_pressure = data.get("room_pressure", 0.0)
         outside_temp = data.get("outside_temp", 0.0)
-        self.label_room_temp.setText(f"{float(room_temp):.1f}°C")
+        self.label_room_temp.setText(
+            f"{float(room_temp):.1f}°C" if room_temp is not None else "--"
+        )
         self.label_room_humidity.setText(f"{float(room_humidity):.1f}%")
         self.label_room_pressure.setText(f"{float(room_pressure):.0f} hPa")
         self.label_out_temp.setText(f"Outside: {float(outside_temp):.1f}°C")
