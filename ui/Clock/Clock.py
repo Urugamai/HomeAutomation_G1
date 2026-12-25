@@ -11,12 +11,13 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
 from PyQt6.QtCore import QEvent, QTimer, Qt
 from PyQt6.QtGui import (
     QColor, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen, QBrush,
 )
 from PyQt6.QtWidgets import (
-    QApplication, QLayout, QMainWindow, QSizePolicy, QWidget,
+    QApplication, QLabel, QLayout, QMainWindow, QSizePolicy, QWidget,
 )
 
 # Allow both `python -m ui.Clock.Clock` and the existing `python Clock.py`
@@ -28,6 +29,7 @@ CLOCK_DIR = Path(__file__).resolve().parent
 if str(CLOCK_DIR) not in sys.path:
     sys.path.insert(0, str(CLOCK_DIR))
 
+from libraries.clock_messages import load_clock_messages, select_clock_message
 from libraries.environment_metrics import temperature_value
 from libraries.mqtt_engine import MqttTelemetryListener
 from ui.battery_indicator import (
@@ -39,6 +41,7 @@ from clock_display import Ui_MainWindow
 
 LOGGER = logging.getLogger(__name__)
 CLOCK_HOST_CONFIG_PATH = REPO_ROOT / "config" / "clock-host-config.yml"
+CLOCK_MESSAGES_CONFIG_PATH = REPO_ROOT / "config" / "clock-messages.yml"
 HEARTBEAT_FILE = os.environ.get(
     "CLOCK_HEARTBEAT_FILE", "/run/homeautomation-clock/heartbeat"
 )
@@ -221,6 +224,19 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
         self._configuring_screen = False
         self._rain_cache = {}
         self.setupUi(self)
+        try:
+            self.clock_messages = load_clock_messages(CLOCK_MESSAGES_CONFIG_PATH)
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            LOGGER.error("Cannot load clock messages from %s: %s", CLOCK_MESSAGES_CONFIG_PATH, exc)
+            self.clock_messages = {"default": "Have wonderful day", "rules": []}
+        self.message_banner = QLabel(self.centralwidget)
+        self.message_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.message_banner.setTextFormat(Qt.TextFormat.PlainText)
+        self.message_banner.setStyleSheet("background-color: white; color: black;")
+        self.message_banner.setText(self.clock_messages["default"])
+        self.verticalLayout.insertWidget(0, self.message_banner)
+        self.verticalLayout.addStretch(1)
+        self.text_clock_message.hide()
         self.setWindowTitle("Home Automation Clock")
         window_flags = (
             Qt.WindowType.FramelessWindowHint
@@ -297,7 +313,7 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
 
     def _configure_visibility(self, height):
         compact = height <= 420
-        self.text_clock_message.setVisible(not compact)
+        self.text_clock_message.hide()
         power_visible = height >= 360
         for widget in (
             self.solar_power_bar, self.battery_power_bar, self.grid_power_bar,
@@ -414,6 +430,8 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
             else max(16, min(24, round(22 * info_scale)))
         )
         message_size = max(10, min(16, round(16 * scale)))
+        self.message_banner.setFont(QFont("Arial", message_size, QFont.Weight.Bold))
+        self.message_banner.setFixedHeight(QFontMetrics(self.message_banner.font()).height() + 4)
         self.progressBar_solar.setMaximumWidth(
             max(100, min(240, round(width * 0.15)))
         )
@@ -536,6 +554,7 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
 
     def _handle_telemetry(self, data):
         self.telemetry = data
+        self.message_banner.setText(select_clock_message(self.clock_messages, data))
         self._update_power(data)
         self._update_environment(data)
         self._update_forecast(data.get("forecast_set", []))

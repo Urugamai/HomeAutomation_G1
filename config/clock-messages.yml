@@ -1,0 +1,17 @@
+# Rules are evaluated top to bottom; the first match is displayed.
+default: Have wonderful day
+rules:
+  - message: Open a window
+    conditions:
+      - field: house_temperature
+        op: ge
+        other: target_max
+        offset: -1.5
+      - field: house_temperature
+        op: le
+        other: target_max
+        offset: 1.5
+      - field: outside_temperature
+        op: lt
+        other: house_temperature
+        offset: -2

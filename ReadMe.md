@@ -66,6 +66,34 @@ sudo journalctl -u desk_controller.service -n 50 --no-pager
 </code>
 <br>
 <br>
+<h1>Clock messages</h1>
+
+The top banner uses `config/clock-messages.yml`, loaded when the clock starts.
+Rules are checked in order and the first match is shown; otherwise `default` is
+shown. The supplied rule displays "Open a window" when the house average is
+within 1.5 °C of the upper HVAC target (inclusive) and outside is strictly more
+than 2 °C cooler. A missing reading or HVAC setting cannot trigger a rule.
+
+Each condition compares `field` using `lt`, `le`, `gt` or `ge` against either a
+numeric `value` or `other` field plus an optional numeric `offset`. All conditions
+in a rule must match. Available fields are `house_temperature`,
+`outside_temperature`, `target_min`, `target_max`, `forecast_today_min`,
+`forecast_today_max`, `forecast_tomorrow_min`, and `forecast_tomorrow_max`
+(temperatures in °C). For example, a future rule can compare
+`forecast_today_max` against a fixed `value` while comparing `outside_temperature`
+against another value:
+
+```yaml
+  - message: Warm later
+    conditions:
+      - {field: forecast_today_max, op: ge, value: 30}
+      - {field: outside_temperature, op: lt, value: 15}
+```
+
+Add it to `rules` in the desired priority order. Restart the clock after
+changing the file; invalid configuration is logged and shows "Have wonderful day".
+<br>
+<br>
 <h1>Rotate screen</h1>
 <h2>option 1:</h2>
 
