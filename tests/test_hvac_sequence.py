@@ -228,6 +228,89 @@ def test_cooling_requests_blind_closure():
     )
 
 
+@pytest.mark.parametrize(
+    ("temperature", "should_close"),
+    [(23.49, False), (23.5, True), (23.51, True)],
+)
+def test_normal_solar_blind_threshold(temperature, should_close):
+    controller = hvac_daemon.HvacHardwareDaemon()
+    controller.client = _RecordingMqttClient()
+    controller.t_max = 24.0
+    controller.latest_inside_temperature = temperature
+    controller._write_relays = lambda mode: None
+    controller._broadcast_status_telemetry = lambda temp: None
+
+    controller._process_control_tick()
+
+    assert (
+        ("home/blinds/command", {"action": "CLOSE", "reason": "HVAC_PRECOOL"})
+        in controller.client.messages
+    ) is should_close
+
+
+@pytest.mark.parametrize(
+    ("temperature", "should_close"),
+    [(20.99, False), (21.0, True), (21.01, True)],
+)
+def test_away_solar_blind_threshold(temperature, should_close):
+    controller = hvac_daemon.HvacHardwareDaemon()
+    controller.client = _RecordingMqttClient()
+    controller.t_max = 24.0
+
+    controller._blinds_for_overheat_while_away(temperature)
+
+    assert (
+        ("home/blinds/command", {"action": "CLOSE", "reason": "HVAC_PRECOOL"})
+        in controller.client.messages
+    ) is should_close
+
+
+def test_configured_solar_blind_margins_are_used(tmp_path, monkeypatch):
+    settings_path = tmp_path / "blind-settings.yml"
+    settings_path.write_text(
+        "solar_closing:\n  normal_margin_c: 1.25\n  away_margin_c: 4.0\n",
+        encoding="utf-8",
+    )
+    load = hvac_daemon.HvacHardwareDaemon._load_blind_close_margins
+    monkeypatch.setattr(
+        hvac_daemon.HvacHardwareDaemon,
+        "_load_blind_close_margins",
+        staticmethod(lambda: load(settings_path)),
+    )
+    normal = hvac_daemon.HvacHardwareDaemon()
+    normal.client = _RecordingMqttClient()
+    normal.t_max = 24.0
+    normal._maybe_close_blinds(22.75)
+    assert normal.client.messages == [
+        ("home/blinds/command", {"action": "CLOSE", "reason": "HVAC_PRECOOL"})
+    ]
+
+    away = hvac_daemon.HvacHardwareDaemon()
+    away.client = _RecordingMqttClient()
+    away.t_max = 24.0
+    away._blinds_for_overheat_while_away(19.99)
+    assert away.client.messages == []
+    away._blinds_for_overheat_while_away(20.0)
+    assert away.client.messages == [
+        ("home/blinds/command", {"action": "CLOSE", "reason": "HVAC_PRECOOL"})
+    ]
+
+
+@pytest.mark.parametrize("value", ["-1", ".nan", ".inf", "true", "invalid"])
+def test_invalid_solar_blind_margins_are_reported(tmp_path, capsys, value):
+    settings_path = tmp_path / "blind-settings.yml"
+    settings_path.write_text(
+        f"solar_closing:\n  normal_margin_c: {value}\n",
+        encoding="utf-8",
+    )
+
+    assert hvac_daemon.HvacHardwareDaemon._load_blind_close_margins(settings_path) == (
+        0.5,
+        3.0,
+    )
+    assert "[CONFIG ERROR]" in capsys.readouterr().out
+
+
 def test_blinds_close_when_hot_during_vacation_and_empty_house():
     for mode in ("vacation", "empty"):
         controller = hvac_daemon.HvacHardwareDaemon()

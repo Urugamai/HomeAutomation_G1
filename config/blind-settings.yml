@@ -7,6 +7,12 @@ location:
 # -12 = nautical dusk). Lower it to close later.
 dusk_elevation_degrees: -6
 
+# House-average temperature at which HVAC requests solar blind closure:
+# close at or above the cooling target minus the relevant margin, in °C.
+solar_closing:
+  normal_margin_c: 0.5
+  away_margin_c: 3.0  # vacation and empty-house modes
+
 devices:
   G_STDY_B_W:
     address: 31

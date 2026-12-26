@@ -30,8 +30,6 @@ VACATION_EXERCISE_SECONDS = 300
 SETTINGS_SAVE_DELAY_SECONDS = 10
 FORECAST_START_MARGIN_C = 2.0
 BLIND_RELEASE_DELAY_SECONDS = 1800
-# HVAC does not cool during vacation/empty house, so blinds close this much sooner.
-AWAY_BLIND_EARLY_CLOSE_DEGREES = 2.0
 
 try:
     import paho.mqtt.client as mqtt
@@ -116,6 +114,10 @@ class HvacHardwareDaemon:
         self._gpio_backend = None
         self._lgpio_chip = None
         self.actuator_backend, self.matter_command_topic = self._load_actuator_config()
+        (
+            self.blind_normal_margin_c,
+            self.blind_away_margin_c,
+        ) = self._load_blind_close_margins()
         self.duct_valves = DuctValveController(
             lambda: self.client, load_location(), self._load_duct_valve_settings()
         )
@@ -171,6 +173,33 @@ class HvacHardwareDaemon:
             )
         except (OSError, TypeError, ValueError, yaml.YAMLError) as error:
             raise RuntimeError(f"Invalid HVAC actuator configuration: {error}") from error
+
+    @staticmethod
+    def _load_blind_close_margins(settings_path=None):
+        path = settings_path or project_root / "config" / "blind-settings.yml"
+        defaults = (0.5, 3.0)
+        try:
+            with Path(path).open(encoding="utf-8") as settings_file:
+                settings = yaml.safe_load(settings_file) or {}
+            if not isinstance(settings, dict):
+                raise ValueError("configuration must be a mapping")
+            solar = settings.get("solar_closing", {})
+            if not isinstance(solar, dict):
+                raise ValueError("solar_closing must be a mapping")
+            values = (
+                solar.get("normal_margin_c", defaults[0]),
+                solar.get("away_margin_c", defaults[1]),
+            )
+            if any(isinstance(value, bool) for value in values):
+                raise ValueError("solar closing margins must be non-negative finite numbers")
+            margins = tuple(float(value) for value in values)
+            if any(not math.isfinite(value) or value < 0 for value in margins):
+                raise ValueError("solar closing margins must be non-negative finite numbers")
+            return margins
+        except (OSError, TypeError, ValueError, OverflowError, yaml.YAMLError) as error:
+            print(f"[CONFIG ERROR] Invalid solar blind settings in {path}: {error}; "
+                  f"using margins {defaults[0]}°C and {defaults[1]}°C.")
+            return defaults
 
     def _write_relays(self, mode: str):
         """
@@ -914,10 +943,12 @@ class HvacHardwareDaemon:
             return
         if self.sequence_state != "OFF":
             return
-        self._maybe_close_blinds(current_temp, AWAY_BLIND_EARLY_CLOSE_DEGREES)
+        self._maybe_close_blinds(current_temp, self.blind_away_margin_c)
 
-    def _maybe_close_blinds(self, current_temp: float, early_degrees: float = 0.0):
-        if current_temp >= self.t_max - 1.0 - early_degrees:
+    def _maybe_close_blinds(self, current_temp: float, margin_c: float | None = None):
+        if margin_c is None:
+            margin_c = self.blind_normal_margin_c
+        if current_temp >= self.t_max - margin_c:
             self._maybe_close_blinds_for_state("COOLING")
         else:
             self._release_hvac_blind_locks()

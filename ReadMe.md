@@ -192,6 +192,11 @@ usage in green.
 Environment light readings are displayed and published as irradiance in W/m².
 Blind automation opens blinds at 10 W/m², with per-blind dusk thresholds in
 `config/blind-settings.yml`.
+The HVAC daemon requests sun-facing blind closure when the house average is at
+or above the cooling target minus `solar_closing.normal_margin_c` (default
+0.5 °C), or `solar_closing.away_margin_c` (default 3 °C) during vacation and
+empty-house modes. Restart `hvac.service` after changing these settings. Low-light
+closure, manual operation, and cooling-triggered closure remain separate.
 
 ## EV charger solar following
 
