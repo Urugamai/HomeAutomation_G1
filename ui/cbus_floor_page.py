@@ -115,12 +115,12 @@ class CbusFloorPage(QWidget):
             )
         self.device_widget = QWidget()
         self.grid = QGridLayout(self.device_widget)
-        self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         if compact:
             self.grid.setContentsMargins(1, 1, 1, 1)
             self.grid.setHorizontalSpacing(2)
             self.grid.setVerticalSpacing(2)
         else:
+            self.grid.setAlignment(Qt.AlignmentFlag.AlignTop)
             self.grid.setContentsMargins(4, 4, 4, 4)
             self.grid.setHorizontalSpacing(4)
             self.grid.setVerticalSpacing(4)
@@ -178,7 +178,7 @@ class CbusFloorPage(QWidget):
                 "subcontrol-position: top center; }"
             )
             if self.compact:
-                group.setFixedHeight(36)
+                group.setMinimumHeight(36)
                 group.setStyleSheet(
                     f"QGroupBox {{ {group_color}font-size: 7pt; "
                     "border: 1px solid #909090; border-radius: 3px; "
@@ -213,7 +213,10 @@ class CbusFloorPage(QWidget):
                 )
             self._buttons[address] = button
             if self.compact:
-                button.setFixedHeight(18)
+                button.setMinimumHeight(18)
+                button.setSizePolicy(
+                    QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding
+                )
                 button.setStyleSheet("font-size: 8pt;")
             else:
                 button.setMinimumWidth(0)
@@ -234,7 +237,8 @@ class CbusFloorPage(QWidget):
 
             row, column = divmod(index, self.columns)
             group.setSizePolicy(
-                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+                QSizePolicy.Policy.Ignored,
+                QSizePolicy.Policy.Expanding if self.compact else QSizePolicy.Policy.Preferred,
             )
             self.grid.addWidget(group, row, column)
         for column in range(self.columns):

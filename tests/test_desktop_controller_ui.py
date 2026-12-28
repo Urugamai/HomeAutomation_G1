@@ -103,13 +103,60 @@ def test_compact_floor_controls_omit_dimmers_and_use_smaller_buttons():
     button = page._buttons["56/1/1"]
     assert page._sliders == {}
     assert page.columns == 6
-    assert button.height() == 18
+    assert button.minimumHeight() == 18
     assert button.text() == "ON"
 
     button.click()
 
     assert commands == [("56/1/1", False, 0)]
     page.deleteLater()
+    app.processEvents()
+
+
+def test_compact_floor_buttons_expand_to_fit_screen_and_resize(monkeypatch):
+    app = _application()
+    monkeypatch.setattr(MqttTelemetryListener, "start", lambda listener: None)
+    window = DeskControllerWindow()
+    window.resize(800, 480)
+    window.show()
+    page = window.ground_floor_page
+
+    def devices(count):
+        return {
+            index: {
+                "address": index,
+                "name": f"G_ROOM{index:02d}_L",
+                "state": "OFF",
+                "brightness": 0,
+            }
+            for index in range(count)
+        }
+
+    page.refresh_devices(devices(42))
+    window.tabs.setCurrentWidget(page)
+    app.processEvents()
+    app.processEvents()
+
+    seven_row_height = page._buttons[0].height()
+    assert seven_row_height > 18
+    assert page.scroll.verticalScrollBar().maximum() == 0
+    assert page.grid.itemAt(41).widget().geometry().bottom() < page.scroll.viewport().height()
+
+    page.refresh_devices(devices(51))
+    app.processEvents()
+    app.processEvents()
+    nine_row_height = page._buttons[0].height()
+    assert 18 < nine_row_height < seven_row_height
+    assert page.scroll.verticalScrollBar().maximum() == 0
+    assert page.grid.itemAt(50).widget().geometry().bottom() < page.scroll.viewport().height()
+
+    window.resize(800, 600)
+    app.processEvents()
+    app.processEvents()
+    assert page._buttons[0].height() > nine_row_height
+    assert page.scroll.verticalScrollBar().maximum() == 0
+    window.close()
+    window.deleteLater()
     app.processEvents()
 
 
