@@ -226,15 +226,15 @@ If essential readings fail, no new telemetry is published; the broker's
 retained last reading can therefore be stale until communication recovers.
 
 During the window the controller raises the discharge cutoff to at least the
-configured target every day. Below the target it enables remote grid-first
+configured target every day. Below the target it enables remote solar-first
 charging only on the weekdays listed in `reserve.grid-charge-days`, using the
 local calendar day. All seven days are allowed by default; for example, use
 `[monday, tuesday, wednesday, thursday, friday]` for weekdays or `[]` to disable
-automatic grid charging. Invalid entries disable grid charging and are logged.
+scheduled charging. Invalid entries disable scheduled charging and are logged.
 For a window spanning midnight, the allowed day changes at midnight. This
-setting controls this service's grid-first command, not charging initiated by
-other inverter modes or controllers. At the target it disables remote charging;
-at the end of the window it
+setting controls this service's scheduled charging command, not charging
+initiated by other inverter modes or controllers. At the target it disables
+remote charging; at the end of the window it
 restores the saved cutoffs and remote control setting. It refuses to take over
 an already-enabled remote EMS. Recovery state is stored in
 `~/.local/state/homeautomation/sigen-battery.json`; do not delete it while
@@ -250,9 +250,11 @@ self-consumption mode afterwards. The inverter may change operating mode when
 remote EMS is disabled. Polling, the inverter's own cutoff and connectivity
 are not independent safety interlocks: a crash, service stop, inverter fault
 or network failure may leave charging or modified limits active past the window.
-The controller selects grid-first mode before enabling remote EMS; if this
+The controller selects solar-first mode before enabling remote EMS; if this
 inverter does not allow that write while EMS is disabled, charging will not
-start and the error will appear in the service log.
+start and the error will appear in the service log. Whether solar-first also
+draws grid power when solar is insufficient has not been verified on this
+inverter; monitor the first cycle.
 If charging does not stop, stop it using the inverter's controls and verify
 its cutoffs and operating mode. To disable the automation normally, set
 `enabled: false` and restart the service while the inverter is reachable;

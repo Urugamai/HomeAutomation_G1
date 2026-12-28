@@ -22,6 +22,7 @@ EMS_MODE = 40031
 CHARGE_CUTOFF = 40047
 DISCHARGE_CUTOFF = 40048
 GRID_FIRST = 3
+PV_FIRST = 4
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
@@ -47,7 +48,7 @@ def load_config(path=CONFIG_PATH):
         not isinstance(day, str) or day.strip().lower() not in WEEKDAYS for day in days
     ):
         logging.getLogger(__name__).error(
-            "Invalid reserve.grid-charge-days; grid charging is disabled. "
+            "Invalid reserve.grid-charge-days; scheduled charging is disabled. "
             "Use a list of weekday names."
         )
         days = []
@@ -126,7 +127,7 @@ class BatteryReserveController:
         except FileNotFoundError:
             return None
         if (
-            not isinstance(state, dict) or state.get("version") != 1
+            not isinstance(state, dict) or state.get("version") not in (1, 2)
             or state.get("host") != self.config["host"]
             or state.get("port") != self.config["port"]
             or state.get("device") != self.config["device"]
@@ -137,8 +138,14 @@ class BatteryReserveController:
             )
             or not 0 < state["target"] < 1000
             or state.get("mode") not in range(9)
+            or (
+                state.get("version") == 2
+                and state.get("charge_mode") not in (GRID_FIRST, PV_FIRST)
+            )
         ):
             raise ValueError(f"Invalid or mismatched recovery state: {self.state_path}")
+        if state["version"] == 1:
+            state["charge_mode"] = GRID_FIRST
         return state
 
     def _save_state(self, state):
@@ -159,24 +166,25 @@ class BatteryReserveController:
         if current != value:
             self.registers.write(address, value)
 
-    def _stop_grid_charge(self, state):
+    def _stop_charge(self, state):
         enabled = self.registers.read(EMS_ENABLE)
         mode = self.registers.read(EMS_MODE)
+        charge_mode = state["charge_mode"]
         if (
             enabled not in (0, 1)
-            or mode not in (state["mode"], GRID_FIRST)
-            or (enabled and mode != GRID_FIRST)
+            or mode not in (state["mode"], charge_mode)
+            or (enabled and mode != charge_mode)
         ):
             raise RuntimeError("Remote EMS changed externally; manual intervention required")
         if enabled:
             self.registers.write(EMS_ENABLE, 0)
-        self._set_if_expected(EMS_MODE, state["mode"], {state["mode"], GRID_FIRST})
+        self._set_if_expected(EMS_MODE, state["mode"], {state["mode"], charge_mode})
         self._set_if_expected(
             CHARGE_CUTOFF, state["charge"], {state["charge"], state["target"]}
         )
 
     def _restore(self, state):
-        self._stop_grid_charge(state)
+        self._stop_charge(state)
         self._set_if_expected(
             DISCHARGE_CUTOFF, state["discharge"],
             {state["discharge"], max(state["discharge"], state["target"])},
@@ -191,10 +199,10 @@ class BatteryReserveController:
             try:
                 state = self._load_state()
                 if state:
-                    self._stop_grid_charge(state)
+                    self._stop_charge(state)
             except (OSError, RuntimeError, ValueError, ModbusException) as error:
                 print(
-                    f"[SIGEN RESERVE ERROR] Unable to stop grid charging: {error}",
+                    f"[SIGEN RESERVE ERROR] Unable to stop scheduled charging: {error}",
                     file=sys.stderr, flush=True,
                 )
             raise
@@ -204,7 +212,10 @@ class BatteryReserveController:
         active = self.config["enabled"] and in_window(
             now, self.config["start"], self.config["end"]
         )
-        if state and (not active or state["target"] != self.config["target"]):
+        if state and (
+            not active or state["target"] != self.config["target"]
+            or state["charge_mode"] != PV_FIRST
+        ):
             self._restore(state)
             state = None
         if not active:
@@ -223,9 +234,10 @@ class BatteryReserveController:
             if not self.config["target"] <= charge <= 1000 or not 0 <= discharge <= 1000:
                 raise ValueError("Existing SOC limits are invalid or below the requested target")
             state = {
-                "version": 1, "host": self.config["host"], "port": self.config["port"],
+                "version": 2, "host": self.config["host"], "port": self.config["port"],
                 "device": self.config["device"], "target": self.config["target"],
                 "charge": charge, "discharge": discharge, "mode": mode,
+                "charge_mode": PV_FIRST,
             }
             self._save_state(state)
 
@@ -234,7 +246,7 @@ class BatteryReserveController:
             {state["discharge"], max(state["discharge"], state["target"])},
         )
         if soc >= state["target"] or now.weekday() not in self.config["grid_charge_days"]:
-            self._stop_grid_charge(state)
+            self._stop_charge(state)
             return
 
         self._set_if_expected(
@@ -244,11 +256,11 @@ class BatteryReserveController:
         enabled = self.registers.read(EMS_ENABLE)
         if (
             enabled not in (0, 1)
-            or mode not in (state["mode"], GRID_FIRST)
-            or (enabled and mode != GRID_FIRST)
+            or mode not in (state["mode"], PV_FIRST)
+            or (enabled and mode != PV_FIRST)
         ):
-            raise RuntimeError("Remote EMS changed externally; refusing grid charge")
-        self._set_if_expected(EMS_MODE, GRID_FIRST, {state["mode"], GRID_FIRST})
+            raise RuntimeError("Remote EMS changed externally; refusing scheduled charge")
+        self._set_if_expected(EMS_MODE, PV_FIRST, {state["mode"], PV_FIRST})
         if not enabled:
             self.registers.write(EMS_ENABLE, 1)
 

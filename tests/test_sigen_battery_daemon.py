@@ -1,4 +1,5 @@
 import datetime
+import json
 
 import pytest
 import yaml
@@ -10,6 +11,7 @@ from libraries.sigen_modbus import (
     EMS_ENABLE,
     EMS_MODE,
     GRID_FIRST,
+    PV_FIRST,
     RegisterClient,
     SOC,
     in_window,
@@ -45,7 +47,7 @@ def at(hour, minute=0):
     return datetime.datetime(2026, 12, 28, hour, minute)
 
 
-def test_scheduled_reserve_grid_charge_and_restore(tmp_path):
+def test_scheduled_reserve_solar_first_and_restore(tmp_path):
     registers = Registers(soc=390)
     state = tmp_path / "state.json"
     controller = BatteryReserveController(config(), registers, state)
@@ -56,8 +58,8 @@ def test_scheduled_reserve_grid_charge_and_restore(tmp_path):
     assert registers.values[DISCHARGE_CUTOFF] == 400
     assert registers.values[CHARGE_CUTOFF] == 400
     assert registers.values[EMS_ENABLE] == 1
-    assert registers.values[EMS_MODE] == GRID_FIRST
-    assert registers.writes.index((EMS_MODE, GRID_FIRST)) < registers.writes.index((EMS_ENABLE, 1))
+    assert registers.values[EMS_MODE] == PV_FIRST
+    assert registers.writes.index((EMS_MODE, PV_FIRST)) < registers.writes.index((EMS_ENABLE, 1))
     assert state.exists()
 
     registers.values[SOC] = 400
@@ -207,7 +209,7 @@ def test_grid_charging_is_restricted_but_reserve_remains(tmp_path):
 
     controller.tick(datetime.datetime(2026, 12, 29, 11))  # Tuesday
     assert registers.values[EMS_ENABLE] == 1
-    assert registers.values[EMS_MODE] == GRID_FIRST
+    assert registers.values[EMS_MODE] == PV_FIRST
 
 
 def test_midnight_and_schedule_change_stop_grid_charge(tmp_path):
@@ -241,6 +243,67 @@ def test_changed_allowed_days_stop_existing_charge_after_restart(tmp_path):
     assert registers.values[EMS_ENABLE] == 0
     assert registers.values[CHARGE_CUTOFF] == 1000
     assert registers.values[DISCHARGE_CUTOFF] == 400
+
+
+def test_legacy_grid_first_session_is_restored_before_solar_first(tmp_path):
+    registers = Registers(soc=390)
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({
+        "version": 1, "host": "192.168.2.32", "port": 502, "device": 247,
+        "target": 400, "charge": 1000, "discharge": 0, "mode": 0,
+    }), encoding="utf-8")
+    registers.values.update({
+        EMS_ENABLE: 1, EMS_MODE: GRID_FIRST,
+        CHARGE_CUTOFF: 400, DISCHARGE_CUTOFF: 400,
+    })
+
+    BatteryReserveController(config(), registers, state).tick(at(11))
+
+    assert registers.values[EMS_ENABLE] == 1
+    assert registers.values[EMS_MODE] == PV_FIRST
+    assert registers.values[DISCHARGE_CUTOFF] == 400
+    assert registers.writes[0] == (EMS_ENABLE, 0)
+    assert registers.writes.index((EMS_MODE, PV_FIRST)) < registers.writes.index((EMS_ENABLE, 1))
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["version"] == 2
+    assert saved["charge_mode"] == PV_FIRST
+    assert (saved["mode"], saved["charge"], saved["discharge"]) == (0, 1000, 0)
+
+
+def test_legacy_session_does_not_take_over_external_solar_mode(tmp_path):
+    registers = Registers(soc=390)
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({
+        "version": 1, "host": "192.168.2.32", "port": 502, "device": 247,
+        "target": 400, "charge": 1000, "discharge": 0, "mode": 0,
+    }), encoding="utf-8")
+    registers.values.update({
+        EMS_ENABLE: 1, EMS_MODE: PV_FIRST,
+        CHARGE_CUTOFF: 400, DISCHARGE_CUTOFF: 400,
+    })
+    with pytest.raises(RuntimeError, match="changed externally"):
+        BatteryReserveController(config(), registers, state).tick(at(11))
+    assert registers.writes == []
+    assert state.exists()
+
+
+def test_legacy_session_above_target_is_stopped_not_restarted(tmp_path):
+    registers = Registers(soc=450)
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({
+        "version": 1, "host": "192.168.2.32", "port": 502, "device": 247,
+        "target": 400, "charge": 1000, "discharge": 0, "mode": 0,
+    }), encoding="utf-8")
+    registers.values.update({
+        EMS_ENABLE: 1, EMS_MODE: GRID_FIRST,
+        CHARGE_CUTOFF: 400, DISCHARGE_CUTOFF: 400,
+    })
+    BatteryReserveController(config(), registers, state).tick(at(11))
+    assert registers.values[EMS_ENABLE] == 0
+    assert registers.values[EMS_MODE] == 0
+    assert registers.values[CHARGE_CUTOFF] == 1000
+    assert registers.values[DISCHARGE_CUTOFF] == 400
+    assert (EMS_ENABLE, 1) not in registers.writes
 
 
 def test_partial_write_is_recovered(tmp_path):
@@ -282,7 +345,7 @@ def test_config_and_midnight_window(tmp_path, caplog):
     assert load_with_days(["Monday", " friday "])["grid_charge_days"] == frozenset({0, 4})
     assert load_with_days([])["grid_charge_days"] == frozenset()
     assert load_with_days(["monday", "typo"])["grid_charge_days"] == frozenset()
-    assert "grid charging is disabled" in caplog.text
+    assert "scheduled charging is disabled" in caplog.text
     assert load_with_days("monday")["grid_charge_days"] == frozenset()
     assert not in_window(at(10, 59), actual["start"], actual["end"])
     assert in_window(at(11), actual["start"], actual["end"])

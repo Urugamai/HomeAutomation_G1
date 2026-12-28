@@ -8,6 +8,6 @@ modbus:
 reserve:
   start: "09:00"
   end: "17:00"   # exclusive, local time
-  target-soc: 50.0
+  target-soc: 45.0
   grid-charge-days: [monday, tuesday, wednesday, thursday, friday]  # , saturday, sunday
   poll-seconds: 15
