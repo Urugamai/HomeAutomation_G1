@@ -2,6 +2,7 @@
 
 import datetime
 import json
+import logging
 import math
 import os
 import sys
@@ -21,6 +22,7 @@ EMS_MODE = 40031
 CHARGE_CUTOFF = 40047
 DISCHARGE_CUTOFF = 40048
 GRID_FIRST = 3
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
 def load_config(path=CONFIG_PATH):
@@ -40,6 +42,15 @@ def load_config(path=CONFIG_PATH):
     start = datetime.time.fromisoformat(str(reserve["start"]))
     end = datetime.time.fromisoformat(str(reserve["end"]))
     target, poll = float(reserve["target-soc"]), float(reserve["poll-seconds"])
+    days = reserve.get("grid-charge-days", list(WEEKDAYS))
+    if not isinstance(days, list) or any(
+        not isinstance(day, str) or day.strip().lower() not in WEEKDAYS for day in days
+    ):
+        logging.getLogger(__name__).error(
+            "Invalid reserve.grid-charge-days; grid charging is disabled. "
+            "Use a list of weekday names."
+        )
+        days = []
     if (
         not 1 <= port <= 65535 or not 1 <= device <= 247
         or start == end or start.second or end.second
@@ -53,6 +64,7 @@ def load_config(path=CONFIG_PATH):
         "enabled": config["enabled"], "host": host.strip(), "port": port,
         "device": device, "start": start, "end": end,
         "target": round(target * 10), "poll": poll,
+        "grid_charge_days": frozenset(WEEKDAYS.index(day.strip().lower()) for day in days),
     }
 
 
@@ -221,7 +233,7 @@ class BatteryReserveController:
             DISCHARGE_CUTOFF, max(state["discharge"], state["target"]),
             {state["discharge"], max(state["discharge"], state["target"])},
         )
-        if soc >= state["target"]:
+        if soc >= state["target"] or now.weekday() not in self.config["grid_charge_days"]:
             self._stop_grid_charge(state)
             return
 

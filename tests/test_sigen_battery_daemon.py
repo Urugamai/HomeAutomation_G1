@@ -1,6 +1,7 @@
 import datetime
 
 import pytest
+import yaml
 
 from libraries.sigen_modbus import (
     BatteryReserveController,
@@ -36,6 +37,7 @@ def config():
     return {
         "enabled": True, "host": "192.168.2.32", "port": 502, "device": 247,
         "start": datetime.time(11), "end": datetime.time(15), "target": 400, "poll": 15,
+        "grid_charge_days": frozenset(range(7)),
     }
 
 
@@ -191,6 +193,56 @@ def test_disabled_recovers_pending_session(tmp_path):
     assert not state.exists()
 
 
+def test_grid_charging_is_restricted_but_reserve_remains(tmp_path):
+    registers = Registers(soc=390)
+    state = tmp_path / "state.json"
+    settings = dict(config(), grid_charge_days=frozenset({1}))
+    controller = BatteryReserveController(settings, registers, state)
+
+    controller.tick(at(11))  # Monday
+    assert registers.values[DISCHARGE_CUTOFF] == 400
+    assert registers.values[CHARGE_CUTOFF] == 1000
+    assert registers.values[EMS_ENABLE] == 0
+    assert state.exists()
+
+    controller.tick(datetime.datetime(2026, 12, 29, 11))  # Tuesday
+    assert registers.values[EMS_ENABLE] == 1
+    assert registers.values[EMS_MODE] == GRID_FIRST
+
+
+def test_midnight_and_schedule_change_stop_grid_charge(tmp_path):
+    registers = Registers(soc=390)
+    state = tmp_path / "state.json"
+    settings = dict(
+        config(), start=datetime.time(22), end=datetime.time(6),
+        grid_charge_days=frozenset({0}),
+    )
+    controller = BatteryReserveController(settings, registers, state)
+    controller.tick(datetime.datetime(2026, 12, 28, 23, 59))
+    assert registers.values[EMS_ENABLE] == 1
+
+    controller.tick(datetime.datetime(2026, 12, 29, 0))
+    assert registers.values[EMS_ENABLE] == 0
+    assert registers.values[CHARGE_CUTOFF] == 1000
+    assert registers.values[DISCHARGE_CUTOFF] == 400
+    assert state.exists()
+
+    controller.tick(datetime.datetime(2026, 12, 29, 6))
+    assert registers.values[DISCHARGE_CUTOFF] == 0
+    assert not state.exists()
+
+
+def test_changed_allowed_days_stop_existing_charge_after_restart(tmp_path):
+    registers = Registers(soc=390)
+    state = tmp_path / "state.json"
+    BatteryReserveController(config(), registers, state).tick(at(11))
+    restricted = dict(config(), grid_charge_days=frozenset())
+    BatteryReserveController(restricted, registers, state).tick(at(11))
+    assert registers.values[EMS_ENABLE] == 0
+    assert registers.values[CHARGE_CUTOFF] == 1000
+    assert registers.values[DISCHARGE_CUTOFF] == 400
+
+
 def test_partial_write_is_recovered(tmp_path):
     class InterruptedRegisters(Registers):
         def write(self, address, value):
@@ -210,10 +262,28 @@ def test_partial_write_is_recovered(tmp_path):
     assert not state.exists()
 
 
-def test_config_and_midnight_window():
-    actual = load_config()
-    assert actual["enabled"] is False
-    assert actual["target"] == 400
+def test_config_and_midnight_window(tmp_path, caplog):
+    path = tmp_path / "sigen.yml"
+    data = {
+        "enabled": True,
+        "modbus": {"host": "192.168.2.32", "port": 502, "device-id": 247},
+        "reserve": {"start": "11:00", "end": "15:00", "target-soc": 40,
+                    "poll-seconds": 15},
+    }
+
+    def load_with_days(days):
+        data["reserve"]["grid-charge-days"] = days
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        return load_config(path)
+
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    actual = load_config(path)
+    assert actual["grid_charge_days"] == frozenset(range(7))
+    assert load_with_days(["Monday", " friday "])["grid_charge_days"] == frozenset({0, 4})
+    assert load_with_days([])["grid_charge_days"] == frozenset()
+    assert load_with_days(["monday", "typo"])["grid_charge_days"] == frozenset()
+    assert "grid charging is disabled" in caplog.text
+    assert load_with_days("monday")["grid_charge_days"] == frozenset()
     assert not in_window(at(10, 59), actual["start"], actual["end"])
     assert in_window(at(11), actual["start"], actual["end"])
     assert not in_window(at(15), actual["start"], actual["end"])

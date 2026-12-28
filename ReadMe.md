@@ -203,9 +203,8 @@ closure, manual operation, and cooling-triggered closure remain separate.
 `sigen_power.service` reads inverter telemetry and manages the reserve over
 local Modbus, without requiring the Sigen cloud or internet access. It publishes
 to the local MQTT broker and writes power history when the NAS is available.
-`config/sigen-battery.yml` configures the Modbus connection and polling; its
-reserve defaults to **disabled**, with a local-time schedule of 11:00
-inclusive to 15:00 exclusive and a 40% target. The restart script installs
+`config/sigen-battery.yml` configures the Modbus connection, reserve schedule,
+target and polling interval. The restart script installs
 the combined service and disables any old `sigen_battery.service` before
 starting it. Restart `sigen_power.service` after changing the configuration.
 Do not run the old battery service alongside it.
@@ -226,9 +225,16 @@ the inverter.
 If essential readings fail, no new telemetry is published; the broker's
 retained last reading can therefore be stale until communication recovers.
 
-During the window the controller raises the discharge cutoff to at least 40%.
-Below 40% it sets the charge cutoff to 40% and enables remote grid-first
-charging. At 40% it disables remote charging; at the end of the window it
+During the window the controller raises the discharge cutoff to at least the
+configured target every day. Below the target it enables remote grid-first
+charging only on the weekdays listed in `reserve.grid-charge-days`, using the
+local calendar day. All seven days are allowed by default; for example, use
+`[monday, tuesday, wednesday, thursday, friday]` for weekdays or `[]` to disable
+automatic grid charging. Invalid entries disable grid charging and are logged.
+For a window spanning midnight, the allowed day changes at midnight. This
+setting controls this service's grid-first command, not charging initiated by
+other inverter modes or controllers. At the target it disables remote charging;
+at the end of the window it
 restores the saved cutoffs and remote control setting. It refuses to take over
 an already-enabled remote EMS. Recovery state is stored in
 `~/.local/state/homeautomation/sigen-battery.json`; do not delete it while
@@ -238,11 +244,12 @@ prevent recovery of the saved settings until those values are restored.
 
 **Commission under supervision:** neither writes nor cutoff behaviour have
 been verified on this inverter. Monitor the first cycle, including charge
-stopping at 40%, discharge protection, restoration at 15:00, and the normal
+stopping at the configured target, discharge protection, restoration at the
+configured end time, and the normal
 self-consumption mode afterwards. The inverter may change operating mode when
 remote EMS is disabled. Polling, the inverter's own cutoff and connectivity
 are not independent safety interlocks: a crash, service stop, inverter fault
-or network failure may leave charging or modified limits active past 15:00.
+or network failure may leave charging or modified limits active past the window.
 The controller selects grid-first mode before enabling remote EMS; if this
 inverter does not allow that write while EMS is disabled, charging will not
 start and the error will appear in the service log.
