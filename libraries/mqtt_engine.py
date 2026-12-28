@@ -1,5 +1,6 @@
 import datetime
 import json
+import math
 import sys
 import time
 from PyQt6.QtCore import QObject, pyqtSignal
@@ -12,6 +13,7 @@ except ImportError:
     PAHO_AVAILABLE = False
 
 from libraries.paho_compat import create_client
+from libraries.cbus_cover import COVER_POSITIONS_TOPIC
 
 
 class MqttTelemetryListener(QObject):
@@ -92,6 +94,7 @@ class MqttTelemetryListener(QObject):
         client.subscribe("home/charger/status")
         client.subscribe("homeassistant/light/+/config")
         client.subscribe("homeassistant/light/+/state")
+        client.subscribe(COVER_POSITIONS_TOPIC)
 
     def _on_message(self, client, userdata, msg):
         try:
@@ -103,6 +106,10 @@ class MqttTelemetryListener(QObject):
                 if not isinstance(data, dict):
                     raise ValueError("HVAC settings payload must be an object")
                 self.cached_data["hvac_settings"] = data
+            elif topic == COVER_POSITIONS_TOPIC:
+                self._process_cover_positions(data)
+                self.telemetry_received.emit(self.cached_data.copy())
+                return
             elif topic.startswith("homeassistant/light/cbus_"):
                 self._process_cbus_message(topic, data)
                 self.telemetry_received.emit(self.cached_data.copy())
@@ -250,6 +257,36 @@ class MqttTelemetryListener(QObject):
         for key in ("heater_relay_on", "cooler_relay_on", "fan_relay_on"):
             if key in data:
                 self.cached_data[key] = bool(data[key])
+
+    def _process_cover_positions(self, data):
+        if not isinstance(data, dict) or not isinstance(data.get("devices"), dict):
+            raise ValueError("Invalid C-Bus cover position snapshot")
+        timestamp = float(data.get("updated_at"))
+        if not math.isfinite(timestamp):
+            raise ValueError("Invalid C-Bus cover position timestamp")
+        devices = self.cached_data["cbus_devices"].copy()
+        for address_text, position in data["devices"].items():
+            if not str(address_text).isdigit() or not isinstance(position, dict):
+                raise ValueError("Invalid C-Bus cover position entry")
+            address = int(address_text)
+            percent = position.get("percent_open")
+            if percent is not None:
+                percent = float(percent)
+                if not math.isfinite(percent) or not 0 <= percent <= 100:
+                    raise ValueError("Invalid C-Bus cover position percentage")
+            motion = position.get("motion")
+            if motion not in ("opening", "closing", "stopped"):
+                raise ValueError("Invalid C-Bus cover motion")
+            device = devices.get(
+                address, {"address": address, "name": f"C-Bus {address}"}
+            ).copy()
+            device.update(
+                cover_percent_open=percent,
+                cover_motion=motion,
+                cover_updated_at=timestamp,
+            )
+            devices[address] = device
+        self.cached_data["cbus_devices"] = devices
 
     def _process_cbus_message(self, topic, data):
         parts = topic.split("/")

@@ -1,8 +1,10 @@
 import datetime
 import json
+import math
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 import configparser
@@ -22,7 +24,7 @@ except ImportError:
     print("[CRITICAL] 'paho-mqtt' library missing. Run 'pip install paho-mqtt'.")
     sys.exit(1)
 
-from libraries.cbus_cover import is_stop_command
+from libraries.cbus_cover import COVER_POSITIONS_TOPIC, CoverPositionTracker, is_stop_command
 from libraries.paho_compat import create_client
 from libraries.solar import sun_on_facing, sun_position
 
@@ -53,6 +55,10 @@ class BlindAutomationDaemon:
         self.hvac_close_reason = None
         self.reset_date = None
         self.client = None
+        self.cover_tracker = CoverPositionTracker(self.devices)
+        self._cover_lock = threading.Lock()
+        self._cover_connected = False
+        self._cover_last_publish = 0.0
 
     def _load_broker_config(self) -> str:
         config_path = project_root / "config.ini"
@@ -112,11 +118,16 @@ class BlindAutomationDaemon:
                     "automated_hold_minutes",
                 ):
                     policy[setting] = float(policy[setting])
+                for setting in ("open_travel_seconds", "close_travel_seconds"):
+                    policy[setting] = float(policy.get(setting, 60))
                 policy["closed_state"] = str(policy["closed_state"]).upper()
             except (KeyError, TypeError, ValueError) as error:
                 raise RuntimeError(f"Invalid settings for {label}: {error}") from error
             if not 0 <= address <= 255:
                 raise RuntimeError(f"{label} has an invalid C-Bus group address: {address}")
+            for setting in ("open_travel_seconds", "close_travel_seconds"):
+                if not math.isfinite(policy[setting]) or policy[setting] <= 0:
+                    raise RuntimeError(f"{label} {setting} must be a positive finite number")
             if any(
                 value < 0
                 for key, value in policy.items()
@@ -345,6 +356,7 @@ class BlindAutomationDaemon:
         self.client = create_client()
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
+        self.client.on_disconnect = self._on_disconnect
 
         connected = False
         while not connected:
@@ -365,27 +377,74 @@ class BlindAutomationDaemon:
             while True:
                 time.sleep(1.0)
                 self._lights_tick()
+                self._publish_cover_positions()
         except KeyboardInterrupt:
             print("[SHUTDOWN] Terminating Blind Automation Daemon.")
             self.client.loop_stop()
 
     def _on_connect(self, client, userdata, flags, rc, properties=None):
+        if rc != 0:
+            print(f"[MQTT ERROR] Blind Daemon connection rejected: {rc}")
+            return
         print(f"[MQTT] Blind Daemon bound to broker ({self.broker_ip}).")
+        with self._cover_lock:
+            self.cover_tracker.reset()
+            self._cover_connected = True
+            self._cover_last_publish = 0.0
         self.client.subscribe("home/blinds/command")
         self.client.subscribe("home/cbus/queued-command")
         self.client.subscribe("home/environment/ecowitt")
         self.client.subscribe("homeassistant/light/+/state")
         self.client.subscribe("homeassistant/light/+/config")
+        self.client.subscribe("homeassistant/light/+/set")
+
+    def _on_disconnect(self, client, userdata, *args):
+        with self._cover_lock:
+            self._cover_connected = False
+            self.cover_tracker.reset()
+
+    def _publish_cover_positions(self, force=False):
+        with self._cover_lock:
+            if not self._cover_connected:
+                return
+            devices = self.cover_tracker.snapshot()
+            now = time.monotonic()
+            moving = any(item["motion"] != "stopped" for item in devices.values())
+            if not force and now - self._cover_last_publish < (1 if moving else 5):
+                return
+            payload = {"updated_at": time.time(), "devices": devices}
+            self._cover_last_publish = now
+        result = self.client.publish(
+            COVER_POSITIONS_TOPIC, json.dumps(payload), qos=1, retain=True
+        )
+        if result.rc != mqtt.MQTT_ERR_SUCCESS:
+            print(f"[MQTT ERROR] Failed to publish cover positions: {result.rc}")
+            with self._cover_lock:
+                self._cover_last_publish = 0.0
+
+    def _track_cover_command(self, address, payload):
+        with self._cover_lock:
+            self.cover_tracker.command(address, payload)
+            self._cover_last_publish = 0.0
 
     def _on_message(self, client, userdata, msg):
         try:
             payload = json.loads(msg.payload.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("Blind daemon MQTT payload must be an object")
             if msg.topic == "home/blinds/command":
                 self._handle_blind_command(payload)
             elif msg.topic == "home/cbus/queued-command":
                 self._handle_queued_command(payload)
             elif msg.topic == "home/environment/ecowitt":
                 self._handle_environment(payload)
+            elif msg.topic.startswith("homeassistant/light/cbus_") and msg.topic.endswith(
+                "/set"
+            ):
+                if not getattr(msg, "retain", False):
+                    address = self._topic_address(msg.topic)
+                    if address in self.devices:
+                        self._track_cover_command(address, payload)
             elif msg.topic.startswith("homeassistant/light/cbus_") and msg.topic.endswith(
                 "/config"
             ):
@@ -394,6 +453,13 @@ class BlindAutomationDaemon:
                 "/state"
             ):
                 self._track_light_state(msg.topic, payload)
+                address = self._topic_address(msg.topic)
+                if (
+                    address in self.devices
+                    and not getattr(msg, "retain", False)
+                    and payload.get("cbus_source_addr") is not None
+                ):
+                    self._track_cover_command(address, payload)
                 self._handle_cbus_state(msg.topic, payload)
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as error:
             print(f"[PARSE ERROR] Blind Daemon rejected MQTT message: {error}")

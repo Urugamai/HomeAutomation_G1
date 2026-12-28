@@ -13,6 +13,11 @@ solar_closing:
   normal_margin_c: 0.5
   away_margin_c: 3.0  # vacation and empty-house modes
 
+# Estimated full travel times; override either value under an individual device.
+defaults:
+  open_travel_seconds: 60
+  close_travel_seconds: 60
+
 devices:
   G_STDY_B_W:
     address: 31

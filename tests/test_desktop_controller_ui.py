@@ -1,5 +1,6 @@
 import datetime
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +8,7 @@ from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication
 
 from desk_controller import DeskControllerWindow
+from libraries.cbus_cover import COVER_POSITIONS_TOPIC
 from libraries.mqtt_engine import MqttTelemetryListener
 from ui.adaptive_ui import DesktopDashboard
 from ui.cbus_floor_page import CbusFloorPage
@@ -140,8 +142,16 @@ def test_cover_buttons_cycle_with_delayed_feedback_and_independent_devices(compa
     commands = []
     page = CbusFloorPage("Ground", lambda *command: commands.append(command), compact=compact)
     devices = {
-        31: {"address": 31, "name": "G_STDY_B_W", "state": "OFF", "brightness": 0},
-        32: {"address": 32, "name": "G_RMPS_S_EL", "state": "ON", "brightness": 255},
+        31: {
+            "address": 31, "name": "G_STDY_B_W", "state": "OFF", "brightness": 0,
+            "cover_percent_open": 25, "cover_updated_at": time.time(),
+            "cover_motion": "stopped",
+        },
+        32: {
+            "address": 32, "name": "G_RMPS_S_EL", "state": "ON", "brightness": 255,
+            "cover_percent_open": 60, "cover_updated_at": time.time(),
+            "cover_motion": "stopped",
+        },
         33: {"address": 33, "name": "G_KTCH_L", "state": "OFF", "brightness": 0},
     }
     page.refresh_devices(devices)
@@ -161,14 +171,15 @@ def test_cover_buttons_cycle_with_delayed_feedback_and_independent_devices(compa
         (31, True, 255), (32, False, 0), (31, True, 5),
         (31, False, 0), (31, True, 5), (32, True, 5), (33, True, 255),
     ]
-    assert blind.text() == shutter.text() == "STOP"
+    assert blind.text() == "~25%"
+    assert shutter.text() == "~60%"
     assert light.isCheckable()
 
     for state, brightness in [("ON", 255), ("ON", 5), ("OFF", 0), ("ON", 5)]:
         devices[31] = {**devices[31], "state": state, "brightness": brightness}
         page.refresh_devices(devices)
         page.refresh_devices(devices)
-        assert blind.text() == "STOP"
+        assert blind.text() == "~25%"
     blind.click()
     assert commands[-1] == (31, True, 255)
     page.deleteLater()
@@ -193,7 +204,7 @@ def test_cover_waits_for_state_and_does_not_advance_when_publish_fails():
     button.click()
     button.click()
     assert commands == [(31, True, 255), (31, True, 255)]
-    assert button.text() == "OFF"
+    assert button.text() == "--%"
     assert "failed" in page.status_label.text()
     page.deleteLater()
     app.processEvents()
@@ -212,7 +223,7 @@ def test_cover_timeout_resynchronises_before_another_command(monkeypatch):
     clock[0] = 31.0
     button.click()
     assert commands == [(31, True, 255)]
-    assert button.text() == "OFF"
+    assert button.text() == "--%"
     assert "not confirmed" in page.status_label.text()
     button.click()
     assert commands[-1] == (31, True, 255)
@@ -227,12 +238,12 @@ def test_cover_external_stop_and_unknown_starting_direction():
     device = {"address": 31, "name": "G_STDY_B_W", "state": "ON", "brightness": 5}
     page.refresh_devices({31: device})
     button = page._buttons[31]
-    assert button.text() == "STOP"
+    assert button.text() == "--%"
     button.click()
     assert commands[-1] == (31, True, 255)
     page.refresh_devices({31: {**device, "brightness": 255}})
     page.refresh_devices({31: device})
-    assert button.text() == "STOP"
+    assert button.text() == "--%"
     button.click()
     assert commands[-1] == (31, False, 0)
     page.deleteLater()
@@ -250,6 +261,35 @@ def test_cbus_telemetry_keeps_previous_device_snapshots():
     )
     assert previous[31]["brightness"] == 255
     assert listener.cached_data["cbus_devices"][31]["brightness"] == 5
+
+
+def test_cover_percentage_snapshot_reaches_screen_and_expires():
+    app = _application()
+    listener = MqttTelemetryListener()
+    listener._process_cbus_message(
+        "homeassistant/light/cbus_31/config", {"name": "G_STDY_B_W"}
+    )
+    listener._process_cbus_message(
+        "homeassistant/light/cbus_31/state", {"state": "ON", "brightness": 5}
+    )
+    original = listener.cached_data["cbus_devices"]
+    payload = {"updated_at": time.time(), "devices": {
+            "31": {"percent_open": 42.6, "motion": "stopped"},
+        }}
+    listener._on_message(
+        None, None,
+        SimpleNamespace(topic=COVER_POSITIONS_TOPIC, payload=json.dumps(payload).encode()),
+    )
+    assert "cover_percent_open" not in original[31]
+    page = CbusFloorPage("Ground", lambda *_: None)
+    page.refresh_devices(listener.cached_data["cbus_devices"])
+    assert page._buttons[31].text() == "~43%"
+    assert "Estimated" in page._buttons[31].toolTip()
+    page._devices[31] = {**page._devices[31], "cover_updated_at": time.time() - 16}
+    page._refresh_cover_labels()
+    assert page._buttons[31].text() == "--%"
+    page.deleteLater()
+    app.processEvents()
 
 
 def test_cbus_stop_publishes_existing_queue_envelope_and_reports_failure():

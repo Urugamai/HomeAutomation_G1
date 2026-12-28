@@ -193,10 +193,20 @@ Environment light readings are displayed and published as irradiance in W/m².
 Blind automation opens blinds at 10 W/m², with per-blind dusk thresholds in
 `config/blind-settings.yml`.
 On C-Bus floor screens, blind and shutter buttons cycle ON, STOP, OFF, STOP.
-The label is the last command, not measured position. After a screen restart,
-the next direction is based on the last reported C-Bus level; a stopped cover
-with unknown previous direction starts with ON. Stopping a configured blind
-sets its manual automation hold, but HVAC overrides can still move it.
+Their labels show estimated percent open (`~`), not measured position. The
+default `open_travel_seconds` and `close_travel_seconds` in
+`config/blind-settings.yml` are 60 seconds; override either per device after
+measuring it. The estimate assumes constant speed and may drift. It shows
+`--%` until a complete opening or closing has established an endpoint, and
+becomes unknown after the blind daemon restarts or loses MQTT. Unsupported
+partial-level commands also make it unknown. Missed C-Bus events or a stalled
+motor can make the estimate inaccurate. The screen hides stale estimates.
+Restart `blinds.service` after changing travel times.
+
+After a screen restart, the next direction is based on the last reported C-Bus
+level; a stopped cover with unknown previous direction starts with ON. Stopping
+a configured blind sets its manual automation hold, but HVAC overrides can
+still move it.
 
 **STOP requires level translation mode on the L5501RBCP actuator:** it sends
 C-Bus level 5 (approximately 2%). This installation's actuator setting and

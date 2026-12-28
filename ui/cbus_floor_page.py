@@ -1,7 +1,7 @@
 from collections import deque
 import time
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import (
     QGridLayout, QGroupBox, QLabel, QPushButton, QScrollArea, QSizePolicy,
     QSlider,
@@ -18,7 +18,6 @@ class CoverCycle:
 
     def __init__(self):
         self.feedback = None
-        self.label = "WAIT"
         self.next_action = "ON"
         self.pending = deque()
 
@@ -43,7 +42,7 @@ class CoverCycle:
             return timed_out
         if feedback != self.feedback:
             previous = self.feedback
-            self.feedback = self.label = feedback
+            self.feedback = feedback
             if previous is None:
                 self.next_action = "OFF" if feedback == "ON" else "ON"
             elif feedback == "ON":
@@ -67,7 +66,6 @@ class CoverCycle:
         return "STOP", True, STOP_LEVEL, "ON"
 
     def sent(self, label, next_action):
-        self.label = label
         self.next_action = next_action
         self.pending.append((label, time.monotonic()))
 
@@ -87,6 +85,9 @@ class CbusFloorPage(QWidget):
         self._sliders = {}
         self._covers = {}
         self._devices = {}
+        self._cover_timer = QTimer(self)
+        self._cover_timer.timeout.connect(self._refresh_cover_labels)
+        self._cover_timer.start(1000)
 
         layout = QVBoxLayout(self)
         if compact:
@@ -221,6 +222,8 @@ class CbusFloorPage(QWidget):
             if not self.compact:
                 slider = QSlider(Qt.Orientation.Horizontal)
                 slider.setRange(0, 255)
+                if address in self._covers:
+                    slider.setToolTip("C-Bus command level, not measured cover position")
                 slider.valueChanged.connect(
                     lambda value, group_address=address:
                     self._set_brightness(group_address, value)
@@ -267,7 +270,21 @@ class CbusFloorPage(QWidget):
         cycle = self._covers[address]
         button = self._buttons[address]
         button.setEnabled(cycle.feedback is not None)
-        button.setText(cycle.label)
+        device = self._devices[address]
+        updated_at = device.get("cover_updated_at")
+        percent = device.get("cover_percent_open")
+        age = time.time() - updated_at if updated_at is not None else None
+        if percent is None or age is None or not -15 <= age <= 15:
+            button.setText("--%")
+            button.setToolTip("Estimated opening is unknown")
+        else:
+            button.setText(f"~{percent:.0f}%")
+            button.setToolTip(f"Estimated percent open; {device.get('cover_motion', 'unknown')}")
+
+    def _refresh_cover_labels(self):
+        for address in self._covers:
+            if address in self._buttons and address in self._devices:
+                self._render_cover(address)
 
     def _set_brightness(self, address, value):
         if value > 0:

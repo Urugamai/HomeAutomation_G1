@@ -1,9 +1,12 @@
 import datetime
 import json
+from types import SimpleNamespace
 
+import pytest
 import yaml
 
 from controllers.blind_daemon import BlindAutomationDaemon
+from libraries.cbus_cover import COVER_POSITIONS_TOPIC, CoverPositionTracker
 
 
 class RecordingMqttClient:
@@ -12,6 +15,10 @@ class RecordingMqttClient:
 
     def publish(self, topic, payload, qos=0, retain=False):
         self.messages.append((topic, json.loads(payload), qos, retain))
+        return SimpleNamespace(rc=0)
+
+    def subscribe(self, topic, qos=0):
+        pass
 
 
 def summer_time(hour):
@@ -37,6 +44,122 @@ def write_settings(path, delay=0):
         ),
         encoding="utf-8",
     )
+
+
+def test_cover_tracker_calibrates_then_estimates_stop_and_reverse():
+    clock = [0.0]
+    tracker = CoverPositionTracker(
+        {31: {"closed_state": "OFF", "open_travel_seconds": 60, "close_travel_seconds": 120}},
+        clock=lambda: clock[0],
+    )
+    tracker.command(31, {"state": "ON", "brightness": 255})
+    clock[0] = 30
+    assert tracker.snapshot()["31"]["percent_open"] is None
+    tracker.command(31, {"state": "ON", "brightness": 5})
+    assert tracker.snapshot()["31"]["percent_open"] is None
+
+    tracker.command(31, {"state": "ON", "brightness": 255})
+    clock[0] = 90
+    assert tracker.snapshot()["31"]["percent_open"] == 100
+    tracker.command(31, {"state": "OFF", "brightness": 0})
+    clock[0] = 120
+    assert tracker.snapshot()["31"]["percent_open"] == 75
+    tracker.command(31, {"state": "ON", "brightness": 5})
+    clock[0] = 150
+    assert tracker.snapshot()["31"]["percent_open"] == 75
+    tracker.command(31, {"state": "ON", "brightness": 255})
+    clock[0] = 165
+    assert tracker.snapshot()["31"]["percent_open"] == 100
+    tracker.command(31, {"state": "ON", "brightness": 120})
+    assert tracker.snapshot()["31"]["percent_open"] is None
+
+
+def test_cover_tracker_handles_reversed_polarity_and_duplicate_events():
+    clock = [0.0]
+    tracker = CoverPositionTracker(
+        {31: {"closed_state": "ON", "open_travel_seconds": 60, "close_travel_seconds": 60}},
+        clock=lambda: clock[0],
+    )
+    tracker.command(31, {"state": "OFF", "brightness": 0})
+    clock[0] = 30
+    tracker.command(31, {"state": "OFF", "brightness": 0})
+    clock[0] = 60
+    assert tracker.snapshot()["31"]["percent_open"] == 100
+    tracker.command(31, {"state": "ON", "brightness": 255})
+    clock[0] = 75
+    tracker.command(31, {"state": "ON", "brightness": 5})
+    assert tracker.snapshot()["31"]["percent_open"] == 75
+
+
+def test_cover_tracker_observes_dispatched_and_wall_commands_not_retained_feedback(tmp_path):
+    settings_path = tmp_path / "blind-settings.yml"
+    write_settings(settings_path)
+    daemon = BlindAutomationDaemon(settings_path, tmp_path / "blind-state.json")
+    assert daemon.devices[31]["open_travel_seconds"] == 60
+    assert daemon.devices[31]["close_travel_seconds"] == 60
+    daemon.client = RecordingMqttClient()
+    clock = [0.0]
+    daemon.cover_tracker.clock = lambda: clock[0]
+    daemon._on_connect(daemon.client, None, None, 0)
+    daemon._publish_cover_positions(force=True)
+    assert daemon.client.messages[-1][0] == COVER_POSITIONS_TOPIC
+    assert daemon.client.messages[-1][1]["devices"]["31"]["percent_open"] is None
+    assert daemon.client.messages[-1][2:] == (1, True)
+
+    def message(topic, payload, retain=False):
+        return SimpleNamespace(topic=topic, payload=json.dumps(payload).encode(), retain=retain)
+
+    daemon._on_message(None, None, message(
+        "homeassistant/light/cbus_31/state",
+        {"state": "ON", "brightness": 255, "cbus_source_addr": 10},
+        retain=True,
+    ))
+    clock[0] = 100
+    assert daemon.cover_tracker.snapshot()["31"]["percent_open"] is None
+    daemon._on_message(None, None, message(
+        "homeassistant/light/cbus_31/set", {"state": "ON", "brightness": 255},
+    ))
+    daemon._on_message(None, None, message(
+        "homeassistant/light/cbus_31/state",
+        {"state": "OFF", "brightness": 0, "cbus_source_addr": None},
+    ))
+    clock[0] = 160
+    assert daemon.cover_tracker.snapshot()["31"]["percent_open"] == 100
+    daemon._on_message(None, None, message(
+        "homeassistant/light/cbus_31/state",
+        {"state": "OFF", "brightness": 0, "cbus_source_addr": 10},
+    ))
+    clock[0] = 190
+    daemon._on_message(None, None, message(
+        "homeassistant/light/cbus_31/state",
+        {"state": "ON", "brightness": 5, "cbus_source_addr": 10},
+    ))
+    assert daemon.cover_tracker.snapshot()["31"]["percent_open"] == 50
+    daemon._on_disconnect(None, None)
+    assert daemon.cover_tracker.snapshot()["31"]["percent_open"] is None
+
+
+def test_cover_travel_time_defaults_and_device_overrides(tmp_path):
+    settings_path = tmp_path / "blind-settings.yml"
+    write_settings(settings_path)
+    settings = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    settings["defaults"]["open_travel_seconds"] = 70
+    settings["devices"]["G_STDY_B_W"]["close_travel_seconds"] = 90
+    settings_path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    daemon = BlindAutomationDaemon(settings_path, tmp_path / "blind-state.json")
+    assert daemon.devices[31]["open_travel_seconds"] == 70
+    assert daemon.devices[31]["close_travel_seconds"] == 90
+
+
+@pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf")])
+def test_cover_travel_time_must_be_positive_and_finite(tmp_path, value):
+    settings_path = tmp_path / "blind-settings.yml"
+    write_settings(settings_path)
+    settings = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    settings["devices"]["G_STDY_B_W"]["open_travel_seconds"] = value
+    settings_path.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="open_travel_seconds"):
+        BlindAutomationDaemon(settings_path, tmp_path / "blind-state.json")
 
 
 def test_low_light_closes_configured_blind_via_cbus_mqtt(tmp_path, capsys, monkeypatch):
