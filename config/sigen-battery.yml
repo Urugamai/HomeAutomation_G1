@@ -1,0 +1,12 @@
+# Local Sigen telemetry and battery reserve. Reserve is disabled by default.
+# Restart sigen_power.service after changes; monitor the first reserve cycle.
+enabled: true
+modbus:
+  host: "192.168.2.32"
+  port: 502
+  device-id: 247
+reserve:
+  start: "11:00"
+  end: "15:00"   # exclusive, local time
+  target-soc: 40.0
+  poll-seconds: 15

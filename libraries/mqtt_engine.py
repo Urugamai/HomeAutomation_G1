@@ -52,7 +52,7 @@ class MqttTelemetryListener(QObject):
             "battery_flow": 0.0,
             "grid_flow": 0.0,
             "solar_power": 0.0,
-            "solar_kwh_today": 0.0,
+            "solar_kwh_today": None,
             "hvac_state": "OFF",
             "hvac_temperature": None,
             "hvac_in_rest": False,
@@ -166,7 +166,10 @@ class MqttTelemetryListener(QObject):
                 self.cached_data["battery_flow"] = float(data.get("battery_flow", 0.0))
                 self.cached_data["grid_flow"] = float(data.get("grid_flow", 0.0))
                 self.cached_data["solar_power"] = float(data.get("solar_power", 0.0))
-                self.cached_data["solar_kwh_today"] = float(data.get("solar_kwh_today", 0.0))
+                daily_pv = data.get("solar_kwh_today")
+                self.cached_data["solar_kwh_today"] = (
+                    float(daily_pv) if daily_pv is not None else None
+                )
             elif topic == "home/charger/status":
                 if not isinstance(data, dict):
                     raise ValueError("Charger status payload must be an object")

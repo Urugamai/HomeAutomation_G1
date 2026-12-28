@@ -21,7 +21,7 @@ services=(
 
 failed=0
 
-for service in living_zone.service hvac.service matter-thermostat.service home_controller.service home_controller_watchdog.service cbus_command_dispatcher.service; do
+for service in living_zone.service hvac.service matter-thermostat.service home_controller.service home_controller_watchdog.service cbus_command_dispatcher.service sigen_power.service; do
     source_file="$repo_root/controllers/$service"
     if [[ ! -f "$source_file" ]]; then
         echo "MISSING SERVICE FILE: $source_file"
@@ -49,6 +49,14 @@ else
 fi
 
 sudo systemctl daemon-reload
+
+if sudo systemctl cat sigen_battery.service >/dev/null 2>&1; then
+    echo "DISABLING retired sigen_battery.service before starting the combined service"
+    if ! sudo systemctl disable --now sigen_battery.service; then
+        echo "FAILED TO STOP retired sigen_battery.service; refusing to start a second controller"
+        exit 1
+    fi
+fi
 
 for service in "${services[@]}"; do
     if ! sudo systemctl cat "$service" >/dev/null 2>&1; then

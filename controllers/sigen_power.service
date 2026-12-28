@@ -1,7 +1,6 @@
 [Unit]
-Description=Raspberry Pi Home Automation SigenStor Inverter Data Ingestion Engine
-After=network.target homeautomation-update.service
-Wants=homeautomation-update.service
+Description=Local Sigen inverter telemetry and battery reserve controller
+After=network.target
 
 [Service]
 Type=simple

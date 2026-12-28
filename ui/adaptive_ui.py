@@ -691,7 +691,7 @@ class AdaptiveDashboard(QWidget):
             self._latest_power_sample = (
                 self._latest_solar_sample
                 - float(data.get("battery_flow", 0.0))
-                - float(data.get("grid_flow", 0.0))
+                + float(data.get("grid_flow", 0.0))
             )
             self._latest_grid_sample = float(data.get("grid_flow", 0.0))
             self._latest_battery_sample = float(data.get("battery_flow", 0.0))
@@ -733,9 +733,13 @@ class AdaptiveDashboard(QWidget):
             solar_kw = float(data.get("solar_power", 0.0))
             battery_kw = float(data.get("battery_flow", 0.0))
             grid_kw = float(data.get("grid_flow", 0.0))
-            solar_kwh = float(data.get("solar_kwh_today", 0.0))
+            solar_kwh = data.get("solar_kwh_today")
+            solar_title = (
+                f"Solar ({float(solar_kwh):.2f} kWh)"
+                if solar_kwh is not None else "Solar (-- kWh)"
+            )
 
-            self.solar_widget.update_flow_value(solar_kw, override_title=f"Solar ({solar_kwh:.2f} kWh)")
+            self.solar_widget.update_flow_value(solar_kw, override_title=solar_title)
             self.battery_widget.update_flow_value(battery_kw)
             self.grid_widget.update_flow_value(grid_kw)
 

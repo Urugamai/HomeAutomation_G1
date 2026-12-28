@@ -105,6 +105,20 @@ def test_charger_status_is_cached_for_controller_pages():
     assert listener.cached_data["charger_status"]["grid_flow_watts"] == -2800
 
 
+def test_sigen_daily_solar_unavailable_does_not_drop_live_power():
+    listener = MqttTelemetryListener()
+    message = type(
+        "Message", (),
+        {"topic": "home/power/sigen", "payload": json.dumps({
+            "battery_soc": 43, "battery_flow": -1.2, "grid_flow": 2.5,
+            "solar_power": 3.5, "solar_kwh_today": None,
+        }).encode()},
+    )()
+    listener._on_message(None, None, message)
+    assert listener.cached_data["solar_kwh_today"] is None
+    assert listener.cached_data["grid_flow"] == 2.5
+
+
 def test_charger_override_is_published_as_retained_command():
     listener = MqttTelemetryListener()
     listener.client = FakeMqttClient()

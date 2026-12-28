@@ -198,6 +198,60 @@ or above the cooling target minus `solar_closing.normal_margin_c` (default
 empty-house modes. Restart `hvac.service` after changing these settings. Low-light
 closure, manual operation, and cooling-triggered closure remain separate.
 
+## Sigen local telemetry and battery reserve
+
+`sigen_power.service` reads inverter telemetry and manages the reserve over
+local Modbus, without requiring the Sigen cloud or internet access. It publishes
+to the local MQTT broker and writes power history when the NAS is available.
+`config/sigen-battery.yml` configures the Modbus connection and polling; its
+reserve defaults to **disabled**, with a local-time schedule of 11:00
+inclusive to 15:00 exclusive and a 40% target. The restart script installs
+the combined service and disables any old `sigen_battery.service` before
+starting it. Restart `sigen_power.service` after changing the configuration.
+Do not run the old battery service alongside it.
+
+The retained `home/power/sigen` topic reports grid import and battery charging
+as positive kW, and Sigen photovoltaic output in kW. Daily solar production is
+read from Modbus register 30272; if unsupported it is `null` and the desk
+display shows `--`. Third-party inverter production is not included in
+`solar_power`. When `[SIGEN]` credentials are present in `config.ini`, an
+independent background worker retrieves cloud-only load, EV, air-conditioning,
+station status and operating mode approximately once per minute. Set
+`cloud_enabled = false` in that section to disable it; `region` defaults to
+`au`. Cloud values expire after three minutes without a successful refresh:
+the numeric fields become `null` and `operational_mode` becomes `UNKNOWN`.
+Cloud failures do not block local telemetry or reserve control. The Modbus
+readings and their correspondence with the installation must be checked on
+the inverter.
+If essential readings fail, no new telemetry is published; the broker's
+retained last reading can therefore be stale until communication recovers.
+
+During the window the controller raises the discharge cutoff to at least 40%.
+Below 40% it sets the charge cutoff to 40% and enables remote grid-first
+charging. At 40% it disables remote charging; at the end of the window it
+restores the saved cutoffs and remote control setting. It refuses to take over
+an already-enabled remote EMS. Recovery state is stored in
+`~/.local/state/homeautomation/sigen-battery.json`; do not delete it while
+restoration is pending. Restoration is retried after a restart or if the
+configuration is disabled. Changes to the Modbus host, port or device ID
+prevent recovery of the saved settings until those values are restored.
+
+**Commission under supervision:** neither writes nor cutoff behaviour have
+been verified on this inverter. Monitor the first cycle, including charge
+stopping at 40%, discharge protection, restoration at 15:00, and the normal
+self-consumption mode afterwards. The inverter may change operating mode when
+remote EMS is disabled. Polling, the inverter's own cutoff and connectivity
+are not independent safety interlocks: a crash, service stop, inverter fault
+or network failure may leave charging or modified limits active past 15:00.
+The controller selects grid-first mode before enabling remote EMS; if this
+inverter does not allow that write while EMS is disabled, charging will not
+start and the error will appear in the service log.
+If charging does not stop, stop it using the inverter's controls and verify
+its cutoffs and operating mode. To disable the automation normally, set
+`enabled: false` and restart the service while the inverter is reachable;
+stopping the service alone does not restore settings. Check
+`journalctl -u sigen_power.service` for errors or pending restoration.
+
 ## EV charger solar following
 
 `charger.service` retains its status at `home/charger/status` and accepts a
