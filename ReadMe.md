@@ -192,6 +192,20 @@ usage in green.
 Environment light readings are displayed and published as irradiance in W/m².
 Blind automation opens blinds at 10 W/m², with per-blind dusk thresholds in
 `config/blind-settings.yml`.
+On C-Bus floor screens, blind and shutter buttons cycle ON, STOP, OFF, STOP.
+The label is the last command, not measured position. After a screen restart,
+the next direction is based on the last reported C-Bus level; a stopped cover
+with unknown previous direction starts with ON. Stopping a configured blind
+sets its manual automation hold, but HVAC overrides can still move it.
+
+**STOP requires level translation mode on the L5501RBCP actuator:** it sends
+C-Bus level 5 (approximately 2%). This installation's actuator setting and
+physical stop behavior have not been verified. Confirm the mode and test one
+cover under supervision before relying on STOP; without the correct mode the
+cover may move instead of stopping. Deploy the updated code to the home
+controller and each desk controller, then restart `blinds.service`,
+`home_controller.service`, and each `desk_controller.service`.
+
 The HVAC daemon requests sun-facing blind closure when the house average is at
 or above the cooling target minus `solar_closing.normal_margin_c` (default
 0.5 °C), or `solar_closing.away_margin_c` (default 3 °C) during vacation and

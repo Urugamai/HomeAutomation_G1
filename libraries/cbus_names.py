@@ -16,6 +16,11 @@ def _key(name):
     return re.sub(r"[\s_]+", "_", str(name).strip()).upper()
 
 
+def device_type(name):
+    parts = _key(name).split("_")
+    return parts[2] if len(parts) > 2 else ""
+
+
 class CbusNameMapper:
     def __init__(self, config=None):
         config = config or {}
@@ -44,9 +49,7 @@ class CbusNameMapper:
         }
 
     def color_for(self, name):
-        parts = _key(name).split("_")
-        device_type = parts[2] if len(parts) > 2 else ""
-        return self.type_colors.get(device_type) or self.type_colors.get("OTHER")
+        return self.type_colors.get(device_type(name)) or self.type_colors.get("OTHER")
 
     @classmethod
     def load(cls, path=DEFAULT_CONFIG_PATH):

@@ -144,6 +144,58 @@ def test_home_controller_command_uses_manual_hold(tmp_path, monkeypatch):
     assert daemon.client.messages == []
 
 
+def test_stop_command_and_bridge_feedback_preserve_unknown_position_and_hold(tmp_path, monkeypatch):
+    settings_path = tmp_path / "blind-settings.yml"
+    state_path = tmp_path / "blind-state.json"
+    write_settings(settings_path)
+    monkeypatch.setattr("controllers.blind_daemon.time.time", lambda: 1_000.0)
+    daemon = BlindAutomationDaemon(settings_path, state_path)
+    daemon.client = RecordingMqttClient()
+
+    daemon._handle_queued_command(
+        {
+            "source": "home-controller",
+            "topic": "homeassistant/light/cbus_31/set",
+            "payload": {"state": "ON", "brightness": 5, "transition": 0},
+        }
+    )
+    daemon._handle_cbus_state(
+        "homeassistant/light/cbus_31/state",
+        {"state": "ON", "brightness": 255, "cbus_source_addr": None},
+    )
+    assert daemon.states["31"]["position"] == "STOPPED"
+    daemon._handle_cbus_state(
+        "homeassistant/light/cbus_31/state",
+        {"state": "ON", "brightness": 5, "cbus_source_addr": None},
+    )
+    daemon._handle_cbus_state(
+        "homeassistant/light/cbus_31/state",
+        {"state": "OFF", "brightness": 0, "cbus_source_addr": None},
+    )
+    restarted = BlindAutomationDaemon(settings_path, state_path)
+    restarted.client = RecordingMqttClient()
+    restarted._handle_environment({"light_w_m2": 49})
+    assert restarted.states["31"]["position"] == "STOPPED"
+    assert restarted.states["31"]["manual_hold_until"] == 4_600.0
+    assert restarted.client.messages == []
+
+    restarted._handle_cbus_state(
+        "homeassistant/light/cbus_31/state",
+        {"state": "ON", "brightness": 5, "cbus_source_addr": 10},
+    )
+    assert restarted.states["31"]["position"] == "STOPPED"
+    assert restarted.states["31"]["manual_hold_until"] == 4_600.0
+
+    restarted._handle_queued_command(
+        {
+            "source": "home-controller",
+            "topic": "homeassistant/light/cbus_31/set",
+            "payload": {"state": "ON", "brightness": 255},
+        }
+    )
+    assert restarted.states["31"]["position"] == "OPEN"
+
+
 def test_low_light_respects_manual_or_automated_hold(tmp_path):
     settings_path = tmp_path / "blind-settings.yml"
     state_path = tmp_path / "blind-state.json"

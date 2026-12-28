@@ -22,6 +22,7 @@ except ImportError:
     print("[CRITICAL] 'paho-mqtt' library missing. Run 'pip install paho-mqtt'.")
     sys.exit(1)
 
+from libraries.cbus_cover import is_stop_command
 from libraries.paho_compat import create_client
 from libraries.solar import sun_on_facing, sun_position
 
@@ -490,11 +491,7 @@ class BlindAutomationDaemon:
         target_state = str(command.get("state", "")).upper()
         if target_state not in ("ON", "OFF"):
             raise ValueError("Home-controller command must contain an ON or OFF state")
-        position = (
-            "CLOSED"
-            if target_state == self.devices[address]["closed_state"]
-            else "OPEN"
-        )
+        position = self._position_for_cbus(address, command)
         self._record_manual_change(address, position)
 
     def _handle_environment(self, payload):
@@ -538,17 +535,25 @@ class BlindAutomationDaemon:
         address = int(address_text)
         if address not in self.devices:
             return
-        position = (
+        position = self._position_for_cbus(address, payload)
+        if payload.get("cbus_source_addr") is not None:
+            self._record_manual_change(address, position)
+            return
+        if self._state_for(address)["position"] == "STOPPED" and position != "STOPPED":
+            # A status poll or a delayed bridge echo does not prove a new movement.
+            return
+        self._state_for(address)["position"] = position
+        self._save_state()
+
+    def _position_for_cbus(self, address, payload):
+        if is_stop_command(payload):
+            return "STOPPED"
+        return (
             "CLOSED"
             if str(payload.get("state", "")).upper()
             == self.devices[address]["closed_state"]
             else "OPEN"
         )
-        if payload.get("cbus_source_addr") is not None:
-            self._record_manual_change(address, position)
-            return
-        self._state_for(address)["position"] = position
-        self._save_state()
 
     def _record_manual_change(self, address, position):
         state = self._state_for(address)

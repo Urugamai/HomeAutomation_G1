@@ -214,7 +214,7 @@ class MainWindow(QMainWindow):
             self.dashboard.hvac_config_tab.update_climate_telemetry(data)
 
     def _set_cbus_device(self, address, is_on, brightness):
-        self.mqtt_listener.set_cbus_device(address, is_on, brightness)
+        return self.mqtt_listener.set_cbus_device(address, is_on, brightness)
 
     def _write_heartbeat(self):
         try:

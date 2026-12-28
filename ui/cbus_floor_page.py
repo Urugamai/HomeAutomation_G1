@@ -1,3 +1,6 @@
+from collections import deque
+import time
+
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QGridLayout, QGroupBox, QLabel, QPushButton, QScrollArea, QSizePolicy,
@@ -6,7 +9,67 @@ from PyQt6.QtWidgets import (
 )
 
 
-from libraries.cbus_names import CbusNameMapper
+from libraries.cbus_cover import STOP_LEVEL, is_stop_command
+from libraries.cbus_names import CbusNameMapper, device_type
+
+
+class CoverCycle:
+    """Track command direction without claiming to know the cover's position."""
+
+    def __init__(self):
+        self.feedback = None
+        self.label = "WAIT"
+        self.next_action = "ON"
+        self.pending = deque()
+
+    def observe(self, device):
+        if "state" not in device or "brightness" not in device:
+            return False
+        feedback = (
+            "STOP" if is_stop_command(device)
+            else "ON" if str(device["state"]).upper() == "ON" and int(device["brightness"]) > 0
+            else "OFF"
+        )
+        if self.pending and time.monotonic() - self.pending[0][1] > 30:
+            self.pending.clear()
+            self.feedback = None
+            timed_out = True
+        else:
+            timed_out = False
+        if self.pending:
+            if feedback == self.pending[0][0]:
+                self.pending.popleft()
+                self.feedback = feedback
+            return timed_out
+        if feedback != self.feedback:
+            previous = self.feedback
+            self.feedback = self.label = feedback
+            if previous is None:
+                self.next_action = "OFF" if feedback == "ON" else "ON"
+            elif feedback == "ON":
+                self.next_action = "STOP_AFTER_ON"
+            elif feedback == "OFF":
+                self.next_action = "STOP_AFTER_OFF"
+            elif previous == "ON":
+                self.next_action = "OFF"
+            elif previous == "OFF":
+                self.next_action = "ON"
+        return timed_out
+
+    def command(self):
+        action = self.next_action
+        if action == "ON":
+            return "ON", True, 255, "STOP_AFTER_ON"
+        if action == "OFF":
+            return "OFF", False, 0, "STOP_AFTER_OFF"
+        if action == "STOP_AFTER_ON":
+            return "STOP", True, STOP_LEVEL, "OFF"
+        return "STOP", True, STOP_LEVEL, "ON"
+
+    def sent(self, label, next_action):
+        self.label = label
+        self.next_action = next_action
+        self.pending.append((label, time.monotonic()))
 
 
 class CbusFloorPage(QWidget):
@@ -22,6 +85,8 @@ class CbusFloorPage(QWidget):
         self._buttons = {}
         self._colors = {}
         self._sliders = {}
+        self._covers = {}
+        self._devices = {}
 
         layout = QVBoxLayout(self)
         if compact:
@@ -83,6 +148,11 @@ class CbusFloorPage(QWidget):
         ]
         visible.sort(key=lambda item: item.get("name", "").lower())
         visible_addresses = {device["address"] for device in visible}
+        self._devices = {device["address"]: device for device in visible}
+        self._covers = {
+            address: cycle for address, cycle in self._covers.items()
+            if address in visible_addresses
+        }
         if visible_addresses == set(self._buttons):
             if not visible:
                 self.status_label.setText(
@@ -128,11 +198,18 @@ class CbusFloorPage(QWidget):
                 group_layout.setSpacing(2)
 
             button = QPushButton()
-            button.setCheckable(True)
-            button.clicked.connect(
-                lambda checked, group_address=address:
-                self._set_state(group_address, checked)
-            )
+            if device_type(device.get("name", "")) in ("B", "S"):
+                self._covers.setdefault(address, CoverCycle())
+                button.clicked.connect(
+                    lambda checked, group_address=address:
+                    self._cycle_cover(group_address)
+                )
+            else:
+                button.setCheckable(True)
+                button.clicked.connect(
+                    lambda checked, group_address=address:
+                    self._set_state(group_address, checked)
+                )
             self._buttons[address] = button
             if self.compact:
                 button.setFixedHeight(18)
@@ -168,6 +245,30 @@ class CbusFloorPage(QWidget):
     def _set_state(self, address, checked):
         self.command_callback(address, checked, 255 if checked else 0)
 
+    def _cycle_cover(self, address):
+        cycle = self._covers[address]
+        if cycle.observe(self._devices[address]):
+            self._cover_timeout(address)
+            self._render_cover(address)
+            return
+        label, is_on, brightness, next_action = cycle.command()
+        if self.command_callback(address, is_on, brightness) is False:
+            self.status_label.setText(f"C-Bus command failed for {address}")
+            return
+        cycle.sent(label, next_action)
+        self._render_cover(address)
+
+    def _cover_timeout(self, address):
+        message = f"C-Bus command for {address} was not confirmed; resynchronised"
+        print(f"[CBUS ERROR] {message}")
+        self.status_label.setText(message)
+
+    def _render_cover(self, address):
+        cycle = self._covers[address]
+        button = self._buttons[address]
+        button.setEnabled(cycle.feedback is not None)
+        button.setText(cycle.label)
+
     def _set_brightness(self, address, value):
         if value > 0:
             button = self._buttons.get(address)
@@ -185,10 +286,16 @@ class CbusFloorPage(QWidget):
             return
         brightness = max(0, min(255, int(device.get("brightness", 0))))
         is_on = str(device.get("state", "OFF")).upper() == "ON" and brightness > 0
-        button.blockSignals(True)
-        button.setChecked(is_on)
-        button.setText("ON" if is_on else "OFF")
-        button.blockSignals(False)
+        if address in self._covers:
+            self._devices[address] = device
+            if self._covers[address].observe(device):
+                self._cover_timeout(address)
+            self._render_cover(address)
+        else:
+            button.blockSignals(True)
+            button.setChecked(is_on)
+            button.setText("ON" if is_on else "OFF")
+            button.blockSignals(False)
         if slider is not None:
             slider.blockSignals(True)
             slider.setValue(brightness)

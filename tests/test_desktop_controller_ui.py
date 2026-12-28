@@ -1,5 +1,8 @@
 import datetime
+import json
+from types import SimpleNamespace
 
+import pytest
 from PyQt6.QtCore import QEvent
 from PyQt6.QtWidgets import QApplication
 
@@ -129,6 +132,153 @@ def test_full_controller_ground_floor_uses_six_narrow_columns():
     assert page._buttons["56/1/1"].minimumWidth() == 0
     page.deleteLater()
     app.processEvents()
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_cover_buttons_cycle_with_delayed_feedback_and_independent_devices(compact):
+    app = _application()
+    commands = []
+    page = CbusFloorPage("Ground", lambda *command: commands.append(command), compact=compact)
+    devices = {
+        31: {"address": 31, "name": "G_STDY_B_W", "state": "OFF", "brightness": 0},
+        32: {"address": 32, "name": "G_RMPS_S_EL", "state": "ON", "brightness": 255},
+        33: {"address": 33, "name": "G_KTCH_L", "state": "OFF", "brightness": 0},
+    }
+    page.refresh_devices(devices)
+    blind = page._buttons[31]
+    shutter = page._buttons[32]
+    light = page._buttons[33]
+
+    blind.click()
+    shutter.click()
+    for _ in range(3):
+        page.refresh_devices(devices)
+        blind.click()
+    shutter.click()
+    light.click()
+
+    assert commands == [
+        (31, True, 255), (32, False, 0), (31, True, 5),
+        (31, False, 0), (31, True, 5), (32, True, 5), (33, True, 255),
+    ]
+    assert blind.text() == shutter.text() == "STOP"
+    assert light.isCheckable()
+
+    for state, brightness in [("ON", 255), ("ON", 5), ("OFF", 0), ("ON", 5)]:
+        devices[31] = {**devices[31], "state": state, "brightness": brightness}
+        page.refresh_devices(devices)
+        page.refresh_devices(devices)
+        assert blind.text() == "STOP"
+    blind.click()
+    assert commands[-1] == (31, True, 255)
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_cover_waits_for_state_and_does_not_advance_when_publish_fails():
+    app = _application()
+    commands = []
+
+    def reject(*command):
+        commands.append(command)
+        return False
+
+    page = CbusFloorPage("Ground", reject)
+    device = {"address": 31, "name": "G_STDY_B_W"}
+    page.refresh_devices({31: device})
+    button = page._buttons[31]
+    assert not button.isEnabled()
+    device = {**device, "state": "OFF", "brightness": 0}
+    page.refresh_devices({31: device})
+    button.click()
+    button.click()
+    assert commands == [(31, True, 255), (31, True, 255)]
+    assert button.text() == "OFF"
+    assert "failed" in page.status_label.text()
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_cover_timeout_resynchronises_before_another_command(monkeypatch):
+    app = _application()
+    clock = [0.0]
+    monkeypatch.setattr("ui.cbus_floor_page.time.monotonic", lambda: clock[0])
+    commands = []
+    page = CbusFloorPage("Ground", lambda *command: commands.append(command))
+    device = {"address": 31, "name": "G_STDY_B_W", "state": "OFF", "brightness": 0}
+    page.refresh_devices({31: device})
+    button = page._buttons[31]
+    button.click()
+    clock[0] = 31.0
+    button.click()
+    assert commands == [(31, True, 255)]
+    assert button.text() == "OFF"
+    assert "not confirmed" in page.status_label.text()
+    button.click()
+    assert commands[-1] == (31, True, 255)
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_cover_external_stop_and_unknown_starting_direction():
+    app = _application()
+    commands = []
+    page = CbusFloorPage("Ground", lambda *command: commands.append(command))
+    device = {"address": 31, "name": "G_STDY_B_W", "state": "ON", "brightness": 5}
+    page.refresh_devices({31: device})
+    button = page._buttons[31]
+    assert button.text() == "STOP"
+    button.click()
+    assert commands[-1] == (31, True, 255)
+    page.refresh_devices({31: {**device, "brightness": 255}})
+    page.refresh_devices({31: device})
+    assert button.text() == "STOP"
+    button.click()
+    assert commands[-1] == (31, False, 0)
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_cbus_telemetry_keeps_previous_device_snapshots():
+    listener = MqttTelemetryListener()
+    listener._process_cbus_message(
+        "homeassistant/light/cbus_31/state", {"state": "ON", "brightness": 255}
+    )
+    previous = listener.cached_data["cbus_devices"]
+    listener._process_cbus_message(
+        "homeassistant/light/cbus_31/state", {"state": "ON", "brightness": 5}
+    )
+    assert previous[31]["brightness"] == 255
+    assert listener.cached_data["cbus_devices"][31]["brightness"] == 5
+
+
+def test_cbus_stop_publishes_existing_queue_envelope_and_reports_failure():
+    listener = MqttTelemetryListener()
+    messages = []
+
+    def publish(topic, payload, qos, retain):
+        messages.append((topic, json.loads(payload), qos, retain))
+        return SimpleNamespace(rc=0)
+
+    listener.client = SimpleNamespace(publish=publish)
+    assert listener.set_cbus_device(31, True, 5) is True
+    assert messages == [
+        (
+            "home/cbus/queued-command",
+            {
+                "topic": "homeassistant/light/cbus_31/set",
+                "payload": {"state": "ON", "brightness": 5, "transition": 0},
+                "reason": "touchscreen control",
+                "source": "home-controller",
+            },
+            1,
+            False,
+        )
+    ]
+    listener.client = SimpleNamespace(
+        publish=lambda *args, **kwargs: SimpleNamespace(rc=4)
+    )
+    assert listener.set_cbus_device(31, True, 5) is False
 
 
 def test_cbus_name_mapping_and_floor_override():

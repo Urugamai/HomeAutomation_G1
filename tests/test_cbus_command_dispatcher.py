@@ -85,3 +85,17 @@ def test_dispatcher_rejects_non_cbus_queue_targets(capsys):
 
     assert dispatcher.commands.empty()
     assert "Rejected queued command" in capsys.readouterr().out
+
+
+def test_dispatcher_forwards_cover_stop_level():
+    dispatcher = CbusCommandDispatcher(delay_seconds=0.2)
+    dispatcher.client = RecordingMqttClient()
+    request = {
+        "topic": "homeassistant/light/cbus_31/set",
+        "payload": {"state": "ON", "brightness": 5, "transition": 0},
+    }
+    dispatcher._on_message(None, None, Message(request))
+    dispatcher._publish_command(*dispatcher.commands.get_nowait())
+    assert dispatcher.client.messages == [
+        ("homeassistant/light/cbus_31/set", request["payload"], 1, False)
+    ]

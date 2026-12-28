@@ -143,7 +143,7 @@ class DeskControllerWindow(QMainWindow):
         self.climate_page.update_climate_telemetry(data)
 
     def _set_cbus_device(self, address, is_on, brightness):
-        self.mqtt_listener.set_cbus_device(address, is_on, brightness)
+        return self.mqtt_listener.set_cbus_device(address, is_on, brightness)
 
     def eventFilter(self, watched, event):
         input_events = {

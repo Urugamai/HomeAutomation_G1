@@ -259,28 +259,30 @@ class MqttTelemetryListener(QObject):
         if not address_text.isdigit():
             return
         address = int(address_text)
-        device = self.cached_data["cbus_devices"].setdefault(
-            address,
-            {"address": address, "name": f"C-Bus {address}"},
-        )
+        devices = self.cached_data["cbus_devices"].copy()
+        device = devices.get(
+            address, {"address": address, "name": f"C-Bus {address}"}
+        ).copy()
         suffix = parts[3]
         if suffix == "config" and isinstance(data, dict):
             device["name"] = data.get("name") or device["name"]
         elif suffix == "state" and isinstance(data, dict):
             device["state"] = data.get("state", "OFF")
             device["brightness"] = data.get("brightness", 0)
+        devices[address] = device
+        self.cached_data["cbus_devices"] = devices
 
     def set_cbus_device(self, address, is_on, brightness=None):
         if self.client is None:
             print("[CBUS ERROR] Cannot send command before MQTT connection is ready")
-            return
+            return False
         level = int(brightness if brightness is not None else (255 if is_on else 0))
         payload = {
             "state": "ON" if is_on and level > 0 else "OFF",
             "brightness": max(0, min(255, level)),
             "transition": 0,
         }
-        self.client.publish(
+        result = self.client.publish(
             "home/cbus/queued-command",
             json.dumps(
                 {
@@ -293,6 +295,10 @@ class MqttTelemetryListener(QObject):
             qos=1,
             retain=False,
         )
+        if result.rc != mqtt.MQTT_ERR_SUCCESS:
+            print(f"[CBUS ERROR] Failed to queue command for {address}: {result.rc}")
+            return False
+        return True
 
     def set_hvac_settings(self, settings):
         if self.client is None:
