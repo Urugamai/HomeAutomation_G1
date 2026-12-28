@@ -78,6 +78,27 @@ def test_desktop_dashboard_keeps_both_charts_without_clock():
     app.processEvents()
 
 
+def test_desktop_grid_sign_and_house_power_during_grid_battery_charging():
+    app = _application()
+    dashboard = DesktopDashboard()
+    dashboard.apply_hardware_profile(800, 480)
+    dashboard.show()
+    app.processEvents()
+    dashboard.refresh_telemetry_ui(
+        {"solar_power": 5.0, "battery_flow": 16.0, "grid_flow": 20.0}
+    )
+    assert dashboard.power_chart.latest_power_kw == pytest.approx(9.0)
+    assert "Grid Flow: -20.00 kW" in dashboard.grid_widget.meter.overlay_text
+    dashboard.refresh_telemetry_ui(
+        {"solar_power": 8.0, "battery_flow": 0.0, "grid_flow": -3.0}
+    )
+    assert dashboard.power_chart.latest_power_kw == pytest.approx(5.0)
+    assert "Grid Flow: 3.00 kW" in dashboard.grid_widget.meter.overlay_text
+    dashboard.close()
+    dashboard.deleteLater()
+    app.processEvents()
+
+
 def test_compact_floor_controls_omit_dimmers_and_use_smaller_buttons():
     app = _application()
     commands = []

@@ -1,6 +1,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from libraries.mqtt_engine import MqttTelemetryListener
 from ui.Clock.Clock import ClockWindow
 
@@ -17,6 +19,40 @@ def test_clock_forecast_titles_use_the_forecast_date():
 class Label:
     def setText(self, text):
         self.text = text
+
+
+@pytest.mark.parametrize(
+    "solar,battery,grid,expected_house,expected_grid",
+    [
+        (5.0, 16.0, 20.0, 9.0, -20.0),
+        (8.0, 0.0, -3.0, 5.0, 3.0),
+        (2.0, 1.0, 0.0, 1.0, 0.0),
+    ],
+)
+def test_clock_power_uses_import_positive_telemetry_but_displays_export_positive(
+    solar, battery, grid, expected_house, expected_grid
+):
+    class PowerBar:
+        def set_percentage(self, *args):
+            self.value = args
+
+        def set_battery_soc(self, *args):
+            self.value = args
+
+        def set_flow(self, *args):
+            self.value = args
+
+    clock = SimpleNamespace(
+        solar_power_bar=PowerBar(),
+        battery_power_bar=PowerBar(),
+        grid_power_bar=PowerBar(),
+    )
+    ClockWindow._update_power(clock, {
+        "solar_power": solar, "battery_flow": battery, "grid_flow": grid,
+        "battery_soc": 50,
+    })
+    assert f"House: {expected_house:.1f}kW" in clock.solar_power_bar.value[1]
+    assert clock.grid_power_bar.value == (expected_grid, f"Grid: {expected_grid:+.2f}kW")
 
 
 def test_clock_switches_between_house_average_and_local_mqtt_temperature():

@@ -32,6 +32,7 @@ if str(CLOCK_DIR) not in sys.path:
 from libraries.clock_messages import load_clock_messages, select_clock_message
 from libraries.environment_metrics import temperature_value
 from libraries.mqtt_engine import MqttTelemetryListener
+from libraries.power_metrics import grid_power_for_display, house_consumption_kw
 from ui.battery_indicator import (
     CHARGING_COLOR,
     battery_flow_color,
@@ -565,14 +566,15 @@ class ClockWindow(QMainWindow, Ui_MainWindow):
         battery = float(data.get("battery_flow", 0.0))
         grid = float(data.get("grid_flow", 0.0))
         solar_percent = max(0, min(100, solar / 10 * 100))
-        house = solar - battery - grid
+        house = house_consumption_kw(solar, battery, grid)
         self.solar_power_bar.set_percentage(
             solar_percent, f"Solar: {solar:.1f}kW House: {house:.1f}kW"
         )
         self.battery_power_bar.set_battery_soc(
             soc, battery, f"Battery: {soc}% {battery:+.2f}kW"
         )
-        self.grid_power_bar.set_flow(grid, f"Grid: {grid:+.2f}kW")
+        display_grid = grid_power_for_display(grid)
+        self.grid_power_bar.set_flow(display_grid, f"Grid: {display_grid:+.2f}kW")
 
     def _replace_power_widgets(self):
         self.solar_power_bar = ZeroCenteredPowerBar(

@@ -21,6 +21,7 @@ from .battery_indicator import (
 )
 from libraries.chart_history import power_samples
 from libraries.environment_metrics import indoor_temperature_average
+from libraries.power_metrics import grid_power_for_display, house_consumption_kw
 
 LOGGER = logging.getLogger(__name__)
 
@@ -75,8 +76,8 @@ class PowerConsumptionChart(QWidget):
     @staticmethod
     def consumption_source_color(grid_values, battery_values, solar_values):
         """Return the source color, prioritizing grid over battery over solar."""
-        # Sigen's buy/sell flow is negative while importing from the grid.
-        if any(value is not None and value < 0 for value in grid_values):
+        # History stores Sigen grid flow: positive import, negative export.
+        if any(value is not None and value > 0 for value in grid_values):
             return QColor("#d62728")
         if any(value is not None and value < 0 for value in battery_values):
             return QColor("#1f5fbf")
@@ -688,10 +689,10 @@ class AdaptiveDashboard(QWidget):
     def refresh_telemetry_ui(self, data: dict):
         try:
             self._latest_solar_sample = float(data.get("solar_power", 0.0))
-            self._latest_power_sample = (
-                self._latest_solar_sample
-                - float(data.get("battery_flow", 0.0))
-                + float(data.get("grid_flow", 0.0))
+            self._latest_power_sample = house_consumption_kw(
+                self._latest_solar_sample,
+                float(data.get("battery_flow", 0.0)),
+                float(data.get("grid_flow", 0.0)),
             )
             self._latest_grid_sample = float(data.get("grid_flow", 0.0))
             self._latest_battery_sample = float(data.get("battery_flow", 0.0))
@@ -741,7 +742,7 @@ class AdaptiveDashboard(QWidget):
 
             self.solar_widget.update_flow_value(solar_kw, override_title=solar_title)
             self.battery_widget.update_flow_value(battery_kw)
-            self.grid_widget.update_flow_value(grid_kw)
+            self.grid_widget.update_flow_value(grid_power_for_display(grid_kw))
 
         if self.forecast_container.isVisible() and "forecast_set" in data:
             self._update_forecast_labels(data["forecast_set"])

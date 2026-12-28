@@ -50,6 +50,12 @@ def test_modbus_telemetry_signs_units_and_unavailable_cloud_fields():
     assert payload["station_status"] is None
 
 
+def test_grid_import_keeps_vendor_sign_for_mqtt_consumers():
+    registers = Registers()
+    registers.values[GRID_POWER] = 20_000
+    assert read_telemetry(registers)["grid_flow"] == 20.0
+
+
 def test_unavailable_daily_pv_does_not_block_live_power():
     registers = Registers()
     registers.values[DAILY_PV] = RuntimeError("unsupported")

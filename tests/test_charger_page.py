@@ -30,10 +30,13 @@ def test_charger_page_displays_current_state_limits_and_chart_history():
 
     assert page.state_label.text() == "Charger: Charging"
     assert "Command: 12 A" in page.current_label.text()
+    assert "Grid: +2.80 kW" in page.current_label.text()
     assert "Start at 99% battery" in page.limits_label.text()
     assert "Start export 4.32 kW" in page.limits_label.text()
     assert page.override_button.text() == "Enable Charge Override"
     assert page.chart.samples == [(status["timestamp"], -2800.0, 76.0, 12, None)]
+    page.refresh_status({**status, "grid_flow_watts": 20_000})
+    assert "Grid: -20.00 kW" in page.current_label.text()
     page.resize(800, 480)
     page.show()
     app.processEvents()

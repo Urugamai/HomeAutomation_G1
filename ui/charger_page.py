@@ -8,6 +8,7 @@ from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from libraries.chart_history import charger_samples
+from libraries.power_metrics import grid_power_for_display
 
 
 class ChargerDecisionChart(QWidget):
@@ -72,14 +73,14 @@ class ChargerDecisionChart(QWidget):
         painter.drawText(
             8,
             31,
-            "Grid flow: blue (negative = export) | House battery: purple | "
+            "Grid flow: blue (negative = import) | House battery: purple | "
             "Car battery: orange | Charging: green strip | Target grid flow: zero",
         )
         painter.setPen(QPen(QColor("#202020"), 1))
         painter.drawRect(plot)
 
         target_grid_watts = 0.0
-        grid_values = [sample[1] for sample in self.samples] + [
+        grid_values = [grid_power_for_display(sample[1]) for sample in self.samples] + [
             0.0,
             target_grid_watts,
         ]
@@ -152,17 +153,17 @@ class ChargerDecisionChart(QWidget):
         for first, second in zip(self.samples, self.samples[1:]):
             painter.setPen(QPen(QColor("#1f5fbf"), 2))
             painter.drawLine(
-                point_for(first[0], first[1]),
-                point_for(second[0], second[1]),
+                point_for(first[0], grid_power_for_display(first[1])),
+                point_for(second[0], grid_power_for_display(second[1])),
             )
             painter.setPen(QPen(QColor("#9467bd"), 2))
             painter.drawLine(
                 QPointF(
-                    point_for(first[0], first[1]).x(),
+                    point_for(first[0], 0).x(),
                     plot.bottom() - first[2] / 100 * plot.height(),
                 ),
                 QPointF(
-                    point_for(second[0], second[1]).x(),
+                    point_for(second[0], 0).x(),
                     plot.bottom() - second[2] / 100 * plot.height(),
                 ),
             )
@@ -171,18 +172,18 @@ class ChargerDecisionChart(QWidget):
                 painter.setPen(QPen(QColor("#fd7e14"), 2))
                 painter.drawLine(
                     QPointF(
-                        point_for(first[0], first[1]).x(),
+                        point_for(first[0], 0).x(),
                         plot.bottom() - first[4] / 100 * plot.height(),
                     ),
                     QPointF(
-                        point_for(second[0], second[1]).x(),
+                        point_for(second[0], 0).x(),
                         plot.bottom() - second[4] / 100 * plot.height(),
                     ),
                 )
 
             if first[3] > 0:
-                start = point_for(first[0], first[1]).x()
-                end = point_for(second[0], second[1]).x()
+                start = point_for(first[0], 0).x()
+                end = point_for(second[0], 0).x()
                 painter.setPen(QPen(QColor("#28a745"), 5))
                 painter.drawLine(
                     QPointF(start, plot.bottom() - 4),
@@ -286,7 +287,8 @@ class ChargerStatusPage(QWidget):
             mode = "Waiting for battery to reach full threshold"
         self.current_label.setText(
             f"Command: {target_amps} A ({mode})  |  "
-            f"Grid: {grid_flow / 1000:+.2f} kW  |  House battery: {battery_soc:.0f}%  |  "
+            f"Grid: {grid_power_for_display(grid_flow) / 1000:+.2f} kW  |  "
+            f"House battery: {battery_soc:.0f}%  |  "
             f"Car battery: {vehicle_text}"
         )
         self.override_button.setChecked(is_override)

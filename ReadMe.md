@@ -234,7 +234,13 @@ starting it. Restart `sigen_power.service` after changing the configuration.
 Do not run the old battery service alongside it.
 
 The retained `home/power/sigen` topic reports grid import and battery charging
-as positive kW, and Sigen photovoltaic output in kW. Daily solar production is
+as positive kW, and Sigen photovoltaic output in kW. On controller and clock
+screens, grid import is shown as negative and export as positive; the MQTT
+convention remains unchanged for charger automation. Grid flow comes directly
+from the grid sensor and refreshes at the configured polling interval. The
+derived house consumption is approximate and can differ from actual load due
+to conversion losses or generation not measured by the Sigen inverter.
+Daily solar production is
 read from Modbus register 30272; if unsupported it is `null` and the desk
 display shows `--`. Third-party inverter production is not included in
 `solar_power`. When `[SIGEN]` credentials are present in `config.ini`, an

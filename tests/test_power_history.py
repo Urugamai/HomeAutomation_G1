@@ -32,13 +32,13 @@ def test_power_history_store_reads_only_last_24_hours(tmp_path):
 def test_consumption_line_color_prioritizes_grid_then_battery_then_solar():
     assert (
         PowerConsumptionChart.consumption_source_color(
-            (-0.1, 0.0), (-1.0, -1.0), (2.0, 2.0)
+            (0.1, 0.0), (-1.0, -1.0), (2.0, 2.0)
         ).name()
         == "#d62728"
     )
     assert (
         PowerConsumptionChart.consumption_source_color(
-            (0.0, 0.0), (-1.0, 0.0), (2.0, 2.0)
+            (-2.0, 0.0), (-1.0, 0.0), (2.0, 2.0)
         ).name()
         == "#1f5fbf"
     )
