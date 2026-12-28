@@ -6,16 +6,25 @@ import yaml
 
 from libraries.sigen_modbus import (
     BatteryReserveController,
+    BATTERY_POWER,
+    CHARGE_POWER_LIMIT,
     CHARGE_CUTOFF,
     DISCHARGE_CUTOFF,
     EMS_ENABLE,
     EMS_MODE,
+    GRID_POWER,
     GRID_FIRST,
+    PV_POWER,
     PV_FIRST,
+    RATED_CAPACITY,
+    RATED_CHARGE_POWER,
     RegisterClient,
     SOC,
+    UNSET_LIMIT,
+    charge_deadline,
     in_window,
     load_config,
+    paced_charge_watts,
 )
 
 
@@ -24,6 +33,8 @@ class Registers:
         self.values = {
             SOC: soc, EMS_ENABLE: 0, EMS_MODE: 0,
             CHARGE_CUTOFF: 1000, DISCHARGE_CUTOFF: 0,
+            CHARGE_POWER_LIMIT: UNSET_LIMIT, RATED_CHARGE_POWER: 16800,
+            RATED_CAPACITY: 3224, GRID_POWER: 0, BATTERY_POWER: 0, PV_POWER: 0,
         }
         self.writes = []
 
@@ -33,6 +44,13 @@ class Registers:
     def write(self, address, value):
         self.values[address] = value
         self.writes.append((address, value))
+
+    def read_registers(self, address, count, input_register=False):
+        value = self.values[address] & 0xFFFFFFFF
+        return [value >> 16, value & 0xFFFF]
+
+    def write_32(self, address, value):
+        self.write(address, value)
 
 
 def config():
@@ -59,6 +77,8 @@ def test_scheduled_reserve_solar_first_and_restore(tmp_path):
     assert registers.values[CHARGE_CUTOFF] == 400
     assert registers.values[EMS_ENABLE] == 1
     assert registers.values[EMS_MODE] == PV_FIRST
+    assert registers.values[CHARGE_POWER_LIMIT] == 90
+    assert registers.writes.index((CHARGE_POWER_LIMIT, 90)) < registers.writes.index((EMS_ENABLE, 1))
     assert registers.writes.index((EMS_MODE, PV_FIRST)) < registers.writes.index((EMS_ENABLE, 1))
     assert state.exists()
 
@@ -68,6 +88,7 @@ def test_scheduled_reserve_solar_first_and_restore(tmp_path):
     assert registers.values[CHARGE_CUTOFF] == 1000
     assert registers.values[DISCHARGE_CUTOFF] == 400
     assert registers.values[EMS_MODE] == 0
+    assert registers.values[CHARGE_POWER_LIMIT] == 16800
 
     controller.tick(at(15))
     assert registers.values[DISCHARGE_CUTOFF] == 0
@@ -139,6 +160,42 @@ def test_register_write_requires_matching_readback():
     client.read = lambda address: 0
     with pytest.raises(RuntimeError, match="did not confirm"):
         client.write(CHARGE_CUTOFF, 400)
+    client.close()
+
+
+@pytest.mark.parametrize("value", [16800, 70000])
+def test_32_bit_limit_write_uses_multiple_registers_and_confirms(value):
+    class Client:
+        connected = True
+
+        def write_registers(self, **kwargs):
+            self.written = kwargs
+            return type("Response", (), {"isError": lambda self: False})()
+
+        def read_holding_registers(self, **kwargs):
+            return type("Response", (), {
+                "registers": [value >> 16, value & 0xFFFF], "isError": lambda self: False
+            })()
+
+        def close(self):
+            pass
+
+    client = RegisterClient(config())
+    client.client = Client()
+    client.write_32(CHARGE_POWER_LIMIT, value)
+    assert client.client.written["address"] == CHARGE_POWER_LIMIT
+    assert client.client.written["values"] == [value >> 16, value & 0xFFFF]
+    assert client.client.written["device_id"] == 247
+
+
+def test_32_bit_limit_write_rejects_mismatched_readback():
+    client = RegisterClient(config())
+    client._call = lambda method, **kwargs: type(
+        "Response", (), {"isError": lambda self: False}
+    )()
+    client.read_registers = lambda *args, **kwargs: [0, 0]
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        client.write_32(CHARGE_POWER_LIMIT, 16800)
     client.close()
 
 
@@ -265,7 +322,7 @@ def test_legacy_grid_first_session_is_restored_before_solar_first(tmp_path):
     assert registers.writes[0] == (EMS_ENABLE, 0)
     assert registers.writes.index((EMS_MODE, PV_FIRST)) < registers.writes.index((EMS_ENABLE, 1))
     saved = json.loads(state.read_text(encoding="utf-8"))
-    assert saved["version"] == 2
+    assert saved["version"] == 3
     assert saved["charge_mode"] == PV_FIRST
     assert (saved["mode"], saved["charge"], saved["discharge"]) == (0, 1000, 0)
 
@@ -323,6 +380,121 @@ def test_partial_write_is_recovered(tmp_path):
     assert registers.values[CHARGE_CUTOFF] == 1000
     assert registers.values[DISCHARGE_CUTOFF] == 0
     assert not state.exists()
+
+
+def test_pacing_deadline_and_solar_surplus(tmp_path):
+    registers = Registers(soc=300)
+    controller = BatteryReserveController(config(), registers, tmp_path / "state.json")
+    controller.tick(at(11))
+    assert registers.values[CHARGE_POWER_LIMIT] == 810
+
+    registers.values.update({PV_POWER: 6000, BATTERY_POWER: 4000, GRID_POWER: 1000})
+    controller.tick(at(12))
+    assert registers.values[CHARGE_POWER_LIMIT] == 3000
+
+    registers.values.update({PV_POWER: 0, BATTERY_POWER: 0, GRID_POWER: 0, SOC: 350})
+    controller.tick(at(14))
+    assert registers.values[CHARGE_POWER_LIMIT] == 1620
+
+
+def test_existing_explicit_limit_is_respected_and_restored(tmp_path):
+    registers = Registers(soc=300)
+    registers.values[CHARGE_POWER_LIMIT] = 1200
+    controller = BatteryReserveController(config(), registers, tmp_path / "state.json")
+    controller.tick(at(14))
+    assert registers.values[CHARGE_POWER_LIMIT] == 1200
+    registers.values[SOC] = 390
+    controller.tick(at(14))
+    assert registers.values[CHARGE_POWER_LIMIT] == 330
+    controller.tick(at(15))
+    assert registers.values[CHARGE_POWER_LIMIT] == 1200
+
+
+def test_limit_change_by_another_controller_is_not_overwritten(tmp_path):
+    registers = Registers(soc=300)
+    controller = BatteryReserveController(config(), registers, tmp_path / "state.json")
+    controller.tick(at(11))
+    registers.values[CHARGE_POWER_LIMIT] = 2000
+    with pytest.raises(RuntimeError, match="changed externally"):
+        controller.tick(at(12))
+    assert registers.values[EMS_ENABLE] == 0
+    assert registers.values[CHARGE_POWER_LIMIT] == 2000
+    assert controller.state_path.exists()
+
+
+def test_unconfirmed_limit_write_is_recovered_after_restart(tmp_path):
+    class InterruptedRegisters(Registers):
+        interrupt = True
+
+        def write_32(self, address, value):
+            super().write_32(address, value)
+            if self.interrupt:
+                self.interrupt = False
+                raise RuntimeError("limit confirmation lost")
+
+    registers = InterruptedRegisters(soc=300)
+    state = tmp_path / "state.json"
+    with pytest.raises(RuntimeError, match="limit confirmation lost"):
+        BatteryReserveController(config(), registers, state).tick(at(11))
+    assert registers.values[EMS_ENABLE] == 0
+    assert registers.values[CHARGE_POWER_LIMIT] == 16800
+    BatteryReserveController(config(), registers, state).tick(at(15))
+    assert not state.exists()
+    assert registers.values[CHARGE_POWER_LIMIT] == 16800
+
+
+@pytest.mark.parametrize("device_value", [810, 1200])
+def test_restart_recovers_interrupted_limit_write(tmp_path, device_value):
+    registers = Registers(soc=300)
+    state_path = tmp_path / "state.json"
+    BatteryReserveController(config(), registers, state_path).tick(at(11))
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["limit_pending"] = 1200
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    registers.values[CHARGE_POWER_LIMIT] = device_value
+    BatteryReserveController(config(), registers, state_path).tick(at(15))
+    assert registers.values[EMS_ENABLE] == 0
+    assert registers.values[CHARGE_POWER_LIMIT] == 16800
+    assert not state_path.exists()
+
+
+def test_no_power_limit_write_when_reserve_never_charges(tmp_path):
+    registers = Registers(soc=450)
+    controller = BatteryReserveController(config(), registers, tmp_path / "state.json")
+    controller.tick(at(11))
+    controller.tick(at(15))
+    assert registers.values[CHARGE_POWER_LIMIT] == UNSET_LIMIT
+    assert not any(address == CHARGE_POWER_LIMIT for address, _ in registers.writes)
+
+
+def test_invalid_pacing_input_stops_existing_charge(tmp_path):
+    registers = Registers(soc=300)
+    controller = BatteryReserveController(config(), registers, tmp_path / "state.json")
+    controller.tick(at(11))
+    registers.values[RATED_CAPACITY] = UNSET_LIMIT
+    with pytest.raises(ValueError, match="unavailable"):
+        controller.tick(at(12))
+    assert registers.values[EMS_ENABLE] == 0
+    assert registers.values[CHARGE_POWER_LIMIT] == 16800
+
+
+def test_pacing_math_and_overnight_restricted_deadline():
+    assert paced_charge_watts(400, 500, 10000, 4 * 3600, 0) == 2500
+    assert paced_charge_watts(348, 450, 3224, 27000, 0) == 440
+    assert paced_charge_watts(400, 500, 10000, 4 * 3600, 3100) == 3100
+    monday = datetime.datetime(2026, 12, 28, 22)
+    assert charge_deadline(monday, datetime.time(6), {0, 1}) == datetime.datetime(2026, 12, 29, 6)
+    assert charge_deadline(monday, datetime.time(6), {0}) == datetime.datetime(2026, 12, 29, 0)
+
+
+def test_pacing_reaches_target_near_window_end_without_solar():
+    soc = 30.0
+    for minute in range(480):
+        watts = paced_charge_watts(int(soc * 10), 450, 3224, (480 - minute) * 60, 0)
+        soc += watts / 1000 / 60 / 32.24 * 100
+        if soc >= 45:
+            break
+    assert 475 <= minute + 1 <= 480
 
 
 def test_config_and_midnight_window(tmp_path, caplog):

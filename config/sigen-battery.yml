@@ -9,5 +9,6 @@ reserve:
   start: "09:00"
   end: "17:00"   # exclusive, local time
   target-soc: 45.0
+  # Charging is paced towards the end of the window, with solar surplus prioritised.
   grid-charge-days: [monday, tuesday, wednesday, thursday, friday]  # , saturday, sunday
   poll-seconds: 15

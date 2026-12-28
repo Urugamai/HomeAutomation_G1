@@ -18,23 +18,13 @@ from pymodbus.exceptions import ModbusException
 from libraries.history_log import HistoryLog
 from libraries.paho_compat import create_client
 from libraries.sigen_cloud import CloudTelemetry
-from libraries.sigen_modbus import BatteryReserveController, RegisterClient, SOC, load_config
+from libraries.sigen_modbus import (
+    BATTERY_POWER, GRID_POWER, PV_POWER, BatteryReserveController,
+    RegisterClient, SOC, load_config, read_32,
+)
 
-GRID_POWER = 30005
-PV_POWER = 30035
-BATTERY_POWER = 30037
 DAILY_PV = 30272
 MODBUS_ERRORS = (OSError, RuntimeError, ValueError, ModbusException)
-
-
-def read_32(registers, address, signed=False):
-    words = registers.read_registers(address, 2, input_register=True)
-    raw = (words[0] << 16) | words[1]
-    if (not signed and raw == 0xFFFFFFFF) or (
-        signed and raw in (0x7FFFFFFF, 0x80000000)
-    ):
-        raise ValueError(f"Register {address} reports an unavailable value")
-    return raw - 0x100000000 if signed and raw & 0x80000000 else raw
 
 
 def read_telemetry(registers):

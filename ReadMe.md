@@ -263,8 +263,25 @@ local calendar day. All seven days are allowed by default; for example, use
 scheduled charging. Invalid entries disable scheduled charging and are logged.
 For a window spanning midnight, the allowed day changes at midnight. This
 setting controls this service's scheduled charging command, not charging
-initiated by other inverter modes or controllers. At the target it disables
-remote charging; at the end of the window it
+initiated by other inverter modes or controllers.
+
+Scheduled charging adjusts the ESS charge-power limit based on the remaining
+SOC gap, rated capacity and time until the end of the allowed window. It also
+allows the estimated available solar surplus, so solar can reach the target
+early. The limit applies to total battery charging, not just grid power.
+Solar surplus is estimated from measured power flows and may be understated
+when generation is curtailed. The target is not guaranteed if charging power,
+solar, SOC resolution, conversion losses or connectivity are limiting. The
+controller never exceeds an existing explicit ESS charge-power limit or the
+plant's reported rated charging power. It saves and restores an existing
+explicit limit; if the prior value is the unknown `0xFFFFFFFF`, it instead
+leaves the reported rated charging power as an explicit limit. Depending on
+firmware and settings, that limit may also affect other operating modes.
+External changes to the limit are not overwritten. If essential measurements
+or limit writes fail, the service attempts to stop scheduled charging and
+restore the limit, logging any failures.
+
+At the target it disables remote charging; at the end of the window it
 restores the saved cutoffs and remote control setting. It refuses to take over
 an already-enabled remote EMS. Recovery state is stored in
 `~/.local/state/homeautomation/sigen-battery.json`; do not delete it while
